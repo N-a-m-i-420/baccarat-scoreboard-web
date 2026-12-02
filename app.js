@@ -542,6 +542,465 @@ function closeEntry() {
   render();
 }
 
+
+/* ---------------- photo import ----------------
+   A bead plate carries no text that matters: each cell is a saturated disc and
+   the colour alone is the result. So this is a colour-classification and
+   geometry problem (see reader.js), not OCR. The flow is deliberately
+   review-first: the reader proposes a grid, every cell stays editable, and
+   nothing reaches the shoe until Import is tapped. */
+
+const SCAN_MAX = 1800;                    // working width for the photo
+const SCAN_CLASS = ['b', 'p', 't'];       // reader class -> css
+const SCAN_OUT = ['B', 'P', 'T'];
+
+const scan = {
+  img: null,
+  view: null,          // canvas
+  ctx: null,
+  rot: 0,
+  swap: false,
+  crop: null,          // {x,y,w,h} in canvas pixels
+  result: null,        // last reader result
+  cells: [],           // editable copy: {r,c,cls,conf}
+  hint: 0,             // pitch hint from the blob detector
+  drag: null
+};
+
+function scanEl(id) { return $(id); }
+
+function openScan() {
+  scanEl('scan').hidden = false;
+  if (!scan.img) scanEl('s-file').click();
+  else layoutScan();
+}
+
+function closeScan() {
+  scanEl('scan').hidden = true;
+  scan.img = null;          // the picture is never kept
+  scan.result = null;
+  scan.cells = [];
+  scan.crop = null;
+  scanEl('s-stage').classList.remove('has-image');
+  scanEl('s-crop').hidden = true;
+  scanEl('s-canvas').getContext('2d').clearRect(0, 0, 1e4, 1e4);
+  scanEl('s-strip').innerHTML = '';
+  scanEl('s-status').textContent = 'No picture loaded.';
+  scanEl('s-import').disabled = true;
+  scanEl('s-import').textContent = 'Import 0';
+  scanEl('s-auto').disabled = true;
+  scanEl('s-read').disabled = true;
+}
+
+/** Size the canvas to the stage and paint the picture, levelled by scan.rot.
+ *  Two buffers: the visible one for display, and an offscreen one at full
+ *  working resolution that the reader actually samples. Reading back the
+ *  display canvas would halve the pixel size on a phone and throw away the
+ *  detail the bead detector needs.
+ */
+function layoutScan() {
+  const stage = scanEl('s-stage');
+  const view = scanEl('s-canvas');
+  if (!scan.img) return;
+  const W = Math.max(80, stage.clientWidth);
+  const H = Math.max(60, stage.clientHeight);
+  view.width = W;
+  view.height = H;
+  const ctx = view.getContext('2d', { willReadFrequently: true });
+  scan.ctx = ctx;
+  ctx.clearRect(0, 0, W, H);
+
+  const rad = scan.rot * Math.PI / 180;
+  const iw = scan.img.width;
+  const ih = scan.img.height;
+  const bw = Math.abs(iw * Math.cos(rad)) + Math.abs(ih * Math.sin(rad));
+  const bh = Math.abs(iw * Math.sin(rad)) + Math.abs(ih * Math.cos(rad));
+  const s = Math.min(W / bw, H / bh) * 0.98;
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(rad);
+  ctx.scale(s, s);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(scan.img, -iw / 2, -ih / 2);
+  ctx.restore();
+
+  // Full-resolution buffer for the reader. Its scale is chosen from the image,
+  // not from the panel: on a short landscape stage the fitted image would be
+  // a fifth of its native size, and beads would arrive at the detector too
+  // small to survive. q is offscreen pixels per CSS pixel.
+  const sCss = Math.min(W / bw, H / bh) * 0.98;
+  const targetLong = Math.min(Math.max(iw, ih), 1800);
+  let q = sCss > 0 ? (targetLong / Math.max(iw, ih)) / sCss : 1;
+  q = Math.min(4, Math.max(1, q));
+  while (W * q * H * q > 6e6 && q > 1) q = Math.max(1, q * 0.85);
+  const off = scan.off || document.createElement('canvas');
+  off.width = Math.max(40, Math.round(W * q));
+  off.height = Math.max(40, Math.round(H * q));
+  const octx = off.getContext('2d', { willReadFrequently: true });
+  octx.clearRect(0, 0, off.width, off.height);
+  octx.save();
+  octx.translate(off.width / 2, off.height / 2);
+  octx.rotate(rad);
+  octx.scale(sCss * q, sCss * q);
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(scan.img, -iw / 2, -ih / 2);
+  octx.restore();
+  scan.off = off;
+  scan.ss = q;
+
+  placeCrop();
+  if (scan.result) drawScanGrid();
+}
+
+function stageRect() { return scanEl('s-stage').getBoundingClientRect(); }
+
+function setCrop(x, y, w, h) {
+  const stage = stageRect();
+  w = Math.max(40, Math.min(stage.width - 4, w));
+  h = Math.max(40, Math.min(stage.height - 4, h));
+  x = Math.max(0, Math.min(stage.width - w, x));
+  y = Math.max(0, Math.min(stage.height - h, y));
+  scan.crop = { x, y, w, h };
+  placeCrop();
+}
+
+function placeCrop() {
+  const el = scanEl('s-crop');
+  if (!scan.crop) { el.hidden = true; return; }
+  const view = scanEl('s-canvas').getBoundingClientRect();
+  const stage = stageRect();
+  const ox = view.left - stage.left;
+  const oy = view.top - stage.top;
+  el.hidden = false;
+  el.style.left = (ox + scan.crop.x) + 'px';
+  el.style.top = (oy + scan.crop.y) + 'px';
+  el.style.width = scan.crop.w + 'px';
+  el.style.height = scan.crop.h + 'px';
+}
+
+/** Default crop: the middle of the picture, roughly 6 rows of a bead plate. */
+function defaultCrop() {
+  const v = scanEl('s-canvas');
+  setCrop(v.width * 0.06, v.height * 0.06, v.width * 0.42, Math.min(v.height * 0.86, v.width * 0.42));
+}
+
+/**
+ * Read the whole picture. The bead detector is built to scan a full frame and
+ * pick the plate out of it; feeding it a hand-made crop throws away the context
+ * that separates a plate from a patch of felt. The crop exists for the cases
+ * where the automatic pass misses.
+ */
+function readWhole() {
+  if (!scan.img) return false;
+  const src = scan.off || scanEl('s-canvas');
+  const data = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, src.width, src.height);
+  const res = Reader.read(data, { swap: scan.swap });
+  if (!res) {
+    scan.result = null;
+    scan.cells = [];
+    drawScanGrid();
+    updateStrip();
+    return false;
+  }
+  applyResult(res, 'full');
+  const ss = scan.ss || 1;
+  const b = res.latticeBox;
+  if (b && b.w > 8 && b.h > 8) setCrop(b.x / ss, b.y / ss, b.w / ss, b.h / ss);
+  return true;
+}
+
+/** Store a read result as editable cells and show it. */
+function applyResult(res, space) {
+  scan.result = res;
+  scan.space = space;
+  scan.cells = [];
+  // Cell confidence travels with the bead, so the review overlay can ring the
+  // reads it is unsure about instead of presenting them as certain.
+  const confGrid = res.confGrid || [];
+  const centreOf = {};
+  (res.centres || []).forEach((pt) => {
+    centreOf[(pt.c - (res.colStart || 0)) + ',' + pt.r] = pt;
+  });
+  res.grid.forEach((col, ci) => {
+    col.forEach((cls, ri) => {
+      if (cls < 0) return;
+      const pt = centreOf[ci + ',' + ri];
+      scan.cells.push({
+        r: ri,
+        c: ci,
+        cls: cls,
+        conf: confGrid[ci] ? (confGrid[ci][ri] || 0) : 1,
+        x: pt ? pt.x : res.origin.x + ci * res.px,
+        y: pt ? pt.y : res.origin.y + ri * res.py
+      });
+    });
+  });
+  drawScanGrid();
+  updateStrip();
+}
+
+/**
+ * Park the crop on the plate for manual work. Tries the whole-frame read first;
+ * if that finds nothing there is no crop to place, and we say so rather than
+ * inventing one.
+ */
+function autoPlace() {
+  if (!scan.img) return;
+  if (readWhole()) {
+    scanEl('s-status').textContent = 'Plate found — check the beads, then import.';
+    return;
+  }
+  defaultCrop();
+  drawScanGrid();
+  updateStrip();
+  scanEl('s-status').innerHTML =
+    '<span class="warn">No bead plate found</span> — drag the box over the dots and press Read crop, ' +
+    'or close this and enter hands manually.';
+}
+
+/** Read the cropped region into an editable cell grid. */
+function readCrop() {
+  if (!scan.img || !scan.crop) return;
+  const ss = scan.ss || 1;
+  const off = scan.off;
+  const src = off || scanEl('s-canvas');
+  const c = scan.crop;
+  const x = Math.max(0, Math.round(c.x * ss));
+  const y = Math.max(0, Math.round(c.y * ss));
+  const w = Math.max(8, Math.min(src.width - x, Math.round(c.w * ss)));
+  const h = Math.max(8, Math.min(src.height - y, Math.round(c.h * ss)));
+  const data = src.getContext('2d', { willReadFrequently: true }).getImageData(x, y, w, h);
+  const opts = { swap: scan.swap, noSkew: true };
+  if (scan.hint) opts.pitch = scan.hint;
+  let res = Reader.read(data, opts);
+  if (!res) res = Reader.read(data, { swap: scan.swap });
+  if (!res) {
+    scan.result = null;
+    scan.cells = [];
+    drawScanGrid();
+    updateStrip();
+    scanEl('s-status').innerHTML = '<span class="warn">No bead grid in that box</span> — ' +
+      'make the box tighter around the dots, adjust Level, or close this and enter hands manually.';
+    return;
+  }
+  applyResult(res, 'crop');
+}
+
+function scanCellAt(ci, ri) {
+  return scan.cells.find((c) => c.c === ci && c.r === ri);
+}
+
+/** Draw the grid over the crop: each read bead gets a tinted, tappable cell. */
+function drawScanGrid() {
+  const stage = scanEl('s-stage');
+  Array.prototype.slice.call(stage.querySelectorAll('.scan-cell')).forEach((n) => n.remove());
+  if (!scan.result) return;
+  if (!scan.crop && scan.space !== 'full') return;
+  const view = scanEl('s-canvas').getBoundingClientRect();
+  const st = stageRect();
+  // A whole-frame read reports coordinates in the frame; a crop read reports
+  // them inside the crop. Offset by the crop only in the second case.
+  const cropOff = scan.space === 'crop' ? scan.crop : { x: 0, y: 0 };
+  const ox = view.left - st.left + cropOff.x;
+  const oy = view.top - st.top + cropOff.y;
+  const res = scan.result;
+  const originX = res.origin.x;
+  const originY = res.origin.y;
+
+  scan.cells.forEach((cell) => {
+    const ss = scan.ss || 1;
+    const cx = ((cell.x !== undefined) ? cell.x : originX + cell.c * res.px) / ss;
+    const cy = ((cell.y !== undefined) ? cell.y : originY + cell.r * res.py) / ss;
+    const cw = res.px / ss;
+    const chh = res.py / ss;
+    const div = document.createElement('div');
+    div.className = 'scan-cell ' + SCAN_CLASS[cell.cls] + ((cell.conf !== undefined && cell.conf < 0.55) ? ' low' : '');
+    div.style.left = (ox + cx - cw * 0.46) + 'px';
+    div.style.top = (oy + cy - chh * 0.46) + 'px';
+    div.style.width = (cw * 0.92) + 'px';
+    div.style.height = (chh * 0.92) + 'px';
+    div.textContent = SCAN_OUT[cell.cls];
+    div.dataset.c = String(cell.c);
+    div.dataset.r = String(cell.r);
+    div.addEventListener('click', () => cycleCell(cell.c, cell.r));
+    stage.appendChild(div);
+  });
+}
+
+/** Banker -> Player -> Tie -> empty -> back, on one tap. */
+function cycleCell(ci, ri) {
+  const cell = scanCellAt(ci, ri);
+  if (!cell) {
+    scan.cells.push({ r: ri, c: ci, cls: 0, conf: 1 });
+  } else if (cell.cls === 2) {
+    scan.cells = scan.cells.filter((c) => c !== cell);
+  } else {
+    cell.cls += 1;
+    cell.conf = 1;
+  }
+  haptic();
+  drawScanGrid();
+  updateStrip();
+}
+
+/** Bead order: down the column, then the next column. */
+function scanSequence() {
+  const out = [];
+  const cols = Math.max.apply(null, scan.cells.map((c) => c.c).concat([0])) + 1;
+  for (let c = 0; c < cols; c += 1) {
+    for (let r = 0; r < ROWS; r += 1) {
+      const cell = scanCellAt(c, r);
+      if (cell) out.push({ o: SCAN_OUT[cell.cls], c: c, r: r });
+    }
+  }
+  return out;
+}
+
+function updateStrip() {
+  const seq = scanSequence();
+  const strip = scanEl('s-strip');
+  strip.innerHTML = '';
+  seq.forEach((hand) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'scan-chip ' + hand.o.toLowerCase();
+    b.textContent = hand.o;
+    b.addEventListener('click', () => cycleCell(hand.c, hand.r));
+    strip.appendChild(b);
+  });
+
+  const btn = scanEl('s-import');
+  btn.disabled = seq.length === 0;
+  btn.textContent = 'Import ' + seq.length;
+
+  if (scan.result) {
+    const counts = { B: 0, P: 0, T: 0 };
+    seq.forEach((h) => { counts[h.o] += 1; });
+    const weak = scan.cells.filter((c) => c.conf < 0.55).length;
+    scanEl('s-status').innerHTML =
+      '<b>' + seq.length + '</b> hands · B ' + counts.B + ' / P ' + counts.P + ' / T ' + counts.T +
+      (weak ? ' · <span class="warn">' + weak + ' uncertain</span>' : '') +
+      '<br>pitch ' + scan.result.px.toFixed(1) + ' px · ' + scan.result.cols +
+      ' columns · tap a bead to correct it';
+  }
+}
+
+function importScan() {
+  const seq = scanSequence();
+  if (!seq.length) return;
+  const shoe = activeShoe();
+  seq.forEach((hand) => shoe.hands.push({ o: hand.o }));
+  saveState();
+  const n = seq.length;
+  closeScan();
+  render();
+  flash('Imported ' + n + ' hands');
+}
+
+/* ---------------- scan wiring ---------------- */
+
+function bindScan() {
+  scanEl('btn-photo').addEventListener('click', openScan);
+  scanEl('s-close').addEventListener('click', closeScan);
+  scanEl('s-pick').addEventListener('click', () => scanEl('s-file').click());
+  scanEl('s-clear').addEventListener('click', () => {
+    scan.img = null;
+    scan.result = null;
+    scan.cells = [];
+    scan.crop = null;
+    scanEl('s-stage').classList.remove('has-image');
+    scanEl('s-crop').hidden = true;
+    Array.prototype.slice.call(scanEl('s-stage').querySelectorAll('.scan-cell')).forEach((n) => n.remove());
+    scanEl('s-status').textContent = 'No picture loaded.';
+    scanEl('s-strip').innerHTML = '';
+    scanEl('s-import').disabled = true;
+    scanEl('s-import').textContent = 'Import 0';
+    scanEl('s-file').click();
+  });
+
+  scanEl('s-file').addEventListener('change', (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, SCAN_MAX / Math.max(img.width, img.height));
+      if (scale < 1) {
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * scale);
+        c.height = Math.round(img.height * scale);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        scan.img = c;
+      } else {
+        scan.img = img;
+      }
+      URL.revokeObjectURL(url);
+      scan.rot = 0;
+      scanEl('s-rot').value = '0';
+      scanEl('s-rot-val').textContent = '0°';
+      scanEl('s-stage').classList.add('has-image');
+      scanEl('s-note').textContent = file.name;
+      layoutScan();
+      autoPlace();
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); flash('Could not open that picture'); };
+    img.src = url;
+  });
+
+  scanEl('s-rot').addEventListener('input', (ev) => {
+    scan.rot = Number(ev.target.value);
+    scanEl('s-rot-val').textContent = scan.rot + '°';
+    layoutScan();
+  });
+  scanEl('s-rot').addEventListener('change', () => {
+    if (scan.space === 'full') { if (!readWhole()) autoPlace(); }
+    else if (scan.crop) readCrop();
+  });
+
+  scanEl('s-swap').addEventListener('click', () => {
+    scan.swap = !scan.swap;
+    scanEl('s-swap').setAttribute('aria-pressed', scan.swap ? 'true' : 'false');
+    if (scan.space === 'full') readWhole();
+    else if (scan.crop) readCrop();
+  });
+
+  scanEl('s-auto').addEventListener('click', autoPlace);
+  scanEl('s-read').addEventListener('click', readCrop);
+  scanEl('s-import').addEventListener('click', importScan);
+
+  // drag the crop, or resize from the bottom-right corner
+  const cropEl = scanEl('s-crop');
+  cropEl.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    cropEl.setPointerCapture(ev.pointerId);
+    const handle = ev.target.dataset && ev.target.dataset.handle;
+    scan.drag = {
+      mode: handle ? 'size' : 'move',
+      sx: ev.clientX,
+      sy: ev.clientY,
+      start: Object.assign({}, scan.crop)
+    };
+  });
+  cropEl.addEventListener('pointermove', (ev) => {
+    if (!scan.drag) return;
+    const dx = ev.clientX - scan.drag.sx;
+    const dy = ev.clientY - scan.drag.sy;
+    const s0 = scan.drag.start;
+    if (scan.drag.mode === 'move') setCrop(s0.x + dx, s0.y + dy, s0.w, s0.h);
+    else setCrop(s0.x, s0.y, s0.w + dx, s0.h + dy);
+  });
+  const endDrag = () => {
+    if (!scan.drag) return;
+    scan.drag = null;
+    readCrop();
+  };
+  cropEl.addEventListener('pointerup', endDrag);
+  cropEl.addEventListener('pointercancel', endDrag);
+
+  window.addEventListener('resize', () => { if (!scanEl('scan').hidden) layoutScan(); });
+}
+
 /* ---------------- sheets ---------------- */
 
 function openMenu() { updateMenuLabels(); $('menu').hidden = false; }
@@ -616,6 +1075,7 @@ function renderHistory() {
 /* ---------------- wiring ---------------- */
 
 function bind() {
+  bindScan();
   $('btn-add').addEventListener('click', openEntry);
   $('btn-undo').addEventListener('click', undo);
   $('btn-menu').addEventListener('click', openMenu);
@@ -664,7 +1124,9 @@ function bind() {
     const entryOpen = !$('entry').hidden;
 
     if (key === 'escape') {
-      if (entryOpen) closeEntry(); else closeSheets();
+      if (!$('scan').hidden) closeScan();
+      else if (entryOpen) closeEntry();
+      else closeSheets();
       return;
     }
 

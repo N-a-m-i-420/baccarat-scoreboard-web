@@ -92,6 +92,7 @@
     <button id="btn-add" class="btn primary" type="button">
       <span class="plus">+</span><span>Add Hand</span>
     </button>
+    <button id="btn-photo" class="btn" type="button" aria-label="Import from photo">Photo</button>
     <button id="btn-undo" class="btn" type="button">Undo</button>
     <button id="btn-menu" class="btn icon" type="button" aria-label="Menu">&hellip;</button>
   </div>
@@ -146,9 +147,57 @@
   </div>
 </div>
 
+<!-- ============ PHOTO IMPORT ============ -->
+<div id="scan" class="overlay" hidden>
+  <header class="entry-head">
+    <div class="entry-head-left">
+      <span class="entry-kicker">Import from Photo</span>
+      <span class="entry-game" id="s-note">Choose a picture of a bead plate</span>
+    </div>
+    <div class="entry-head-right">
+      <button class="btn ghost" id="s-clear" type="button">Clear</button>
+      <button class="btn ghost" id="s-import" type="button" disabled>Import 0</button>
+      <button class="btn ghost" id="s-close" type="button">Close</button>
+    </div>
+  </header>
+
+  <div class="scan-body">
+    <div class="scan-stage" id="s-stage">
+      <canvas id="s-canvas"></canvas>
+      <div class="crop" id="s-crop" hidden>
+        <span class="crop-corner" data-handle="br"></span>
+      </div>
+      <div class="scan-empty" id="s-empty">
+        <button class="btn primary big" id="s-pick" type="button">Choose picture</button>
+        <span>Everything stays on this device. The picture is discarded after the import.</span>
+      </div>
+    </div>
+
+    <aside class="scan-side">
+      <div class="scan-row">
+        <button class="btn small" id="s-swap" type="button" aria-pressed="false">Red = Player</button>
+        <button class="btn small" id="s-auto" type="button">Auto place</button>
+        <button class="btn small" id="s-read" type="button">Read crop</button>
+      </div>
+      <label class="scan-slider">
+        <span>Level <b id="s-rot-val">0&deg;</b></span>
+        <input type="range" id="s-rot" min="-12" max="12" step="0.5" value="0" />
+      </label>
+      <div class="scan-status" id="s-status">No picture loaded.</div>
+      <div class="scan-strip" id="s-strip"></div>
+      <div class="scan-hint">
+        Drag the box over the bead plate. Tap any bead to change it:
+        Banker &rarr; Player &rarr; Tie &rarr; empty.
+      </div>
+    </aside>
+  </div>
+  <input type="file" id="s-file" accept="image/*" hidden />
+</div>
+
 <div id="toast" class="toast" hidden></div>
 
 <script src="roads.js" defer></script>
+<script src="reader.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

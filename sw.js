@@ -1,10 +1,11 @@
 /* Baccarat Scoreboard - offline app shell */
-const CACHE = 'baccarat-scoreboard-v7';
+const CACHE = 'baccarat-scoreboard-v8';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './roads.js',
+  './reader.js',
   './app.js',
   './manifest.webmanifest',
   './audio/banker.mp3',
