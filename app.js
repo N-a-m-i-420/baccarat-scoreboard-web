@@ -85,12 +85,15 @@ function computeStats(hands) {
 
 const $ = (id) => document.getElementById(id);
 
-function cellEl(r, c, inner) {
+function cellEl(r, c, inner, attrs) {
   const d = document.createElement('div');
   d.className = 'gc';
   d.style.gridRow = String(r + 1);
   d.style.gridColumn = String(c + 1);
   if (inner) d.innerHTML = inner;
+  if (attrs) {
+    Object.keys(attrs).forEach((k) => d.setAttribute(k, attrs[k]));
+  }
   return d;
 }
 
@@ -99,6 +102,33 @@ function tieSlashes(n) {
   let out = '';
   for (let i = 1; i <= count; i += 1) out += `<i class="slash${i > 1 ? ' s' + i : ''}"></i>`;
   return out;
+}
+
+/* Cell contents live in one place so the board and the enlarged card draw the
+   identical marks. */
+function beadInner(hand) {
+  if (!hand) return '';
+  let inner = `<span class="mk ${hand.o.toLowerCase()}"></span>`;
+  if (hand.bp) inner += '<i class="corner bp"></i>';
+  if (hand.pp) inner += '<i class="corner pp"></i>';
+  if (hand.nat) inner += '<i class="corner nat"></i>';
+  return inner;
+}
+
+function bigInner(entry) {
+  if (!entry) return '';
+  let inner = `<span class="mk ${entry.side.toLowerCase()}"></span>`;
+  if (entry.hand && typeof entry.hand.v === 'number') inner += '<b class="cval">' + entry.hand.v + '</b>';
+  if (entry.ties) inner += tieSlashes(entry.ties);
+  if (entry.hand && entry.hand.bp) inner += '<i class="corner bp"></i>';
+  if (entry.hand && entry.hand.pp) inner += '<i class="corner pp"></i>';
+  if (entry.hand && entry.hand.nat) inner += '<i class="corner nat"></i>';
+  return inner;
+}
+
+function derivedInner(entry) {
+  if (!entry) return '';
+  return `<span class="mk ${entry.m === 'R' ? 'mark-red' : 'mark-blue'}"></span>`;
 }
 
 /**
@@ -184,16 +214,7 @@ function renderBead(hands, fit) {
   const frag = document.createDocumentFragment();
   for (let c = 0; c < fit.cols; c += 1) {
     for (let r = 0; r < fit.rows; r += 1) {
-      const index = c * ROWS + r;
-      const hand = r < ROWS ? hands[index] : undefined;
-      let inner = '';
-      if (hand) {
-        inner += `<span class="mk ${hand.o.toLowerCase()}"></span>`;
-        if (hand.bp) inner += '<i class="corner bp"></i>';
-        if (hand.pp) inner += '<i class="corner pp"></i>';
-        if (hand.nat) inner += '<i class="corner nat"></i>';
-      }
-      frag.appendChild(cellEl(r, c, inner));
+      frag.appendChild(cellEl(r, c, beadInner(hands[c * ROWS + r])));
     }
   }
   grid.appendChild(frag);
@@ -206,17 +227,7 @@ function renderBigRoad(road, cols) {
   const frag = document.createDocumentFragment();
   for (let c = 0; c < cols; c += 1) {
     for (let r = 0; r < ROWS; r += 1) {
-      const entry = cellAt(road, r, c);
-      let inner = '';
-      if (entry) {
-        inner += `<span class="mk ${entry.side.toLowerCase()}"></span>`;
-        if (entry.hand && typeof entry.hand.v === 'number') inner += '<b class="cval">' + entry.hand.v + '</b>';
-        if (entry.ties) inner += tieSlashes(entry.ties);
-        if (entry.hand && entry.hand.bp) inner += '<i class="corner bp"></i>';
-        if (entry.hand && entry.hand.pp) inner += '<i class="corner pp"></i>';
-        if (entry.hand && entry.hand.nat) inner += '<i class="corner nat"></i>';
-      }
-      frag.appendChild(cellEl(r, c, inner));
+      frag.appendChild(cellEl(r, c, bigInner(cellAt(road, r, c))));
     }
   }
   grid.appendChild(frag);
@@ -229,9 +240,7 @@ function renderDerived(id, laid, cols) {
   const frag = document.createDocumentFragment();
   for (let c = 0; c < cols; c += 1) {
     for (let r = 0; r < ROWS; r += 1) {
-      const entry = laid.cells.get(r + ':' + c);
-      const inner = entry ? `<span class="mk ${entry.m === 'R' ? 'mark-red' : 'mark-blue'}"></span>` : '';
-      frag.appendChild(cellEl(r, c, inner));
+      frag.appendChild(cellEl(r, c, derivedInner(laid.cells.get(r + ':' + c))));
     }
   }
   grid.appendChild(frag);
@@ -372,6 +381,378 @@ function renderEntryState(stats) {
     if (last.nat) tags.push('natural');
     $('e-last').textContent = 'Last hand: ' + HAND_NAMES[last.o] + (tags.length ? ' · ' + tags.join(' · ') : '');
   }
+}
+
+/* ---------------- enlarged card (zoom) ----------------
+   Tapping any board card opens it full-screen, sized so the whole chart is
+   visible at once: the cell size is solved from the content's own column and
+   row count rather than a fixed grid. Swipe left/right for the next card,
+   swipe up/down (or the X) to close. Every bead in the enlarged bead plate is
+   a button that edits that hand in place, so a wrong result in the middle of
+   the shoe can be corrected without touching the hands around it. */
+
+const ZOOM_CARDS = [
+  { key: 'bead', title: 'Bead Plate' },
+  { key: 'pred', title: 'Predictor' },
+  { key: 'big', title: 'Big Road' },
+  { key: 'beb', title: 'Big Eye Boy' },
+  { key: 'small', title: 'Small Road' },
+  { key: 'cock', title: 'Cockroach Pig' }
+];
+
+const PANEL_KEYS = {
+  'p-bead': 'bead',
+  'p-pred': 'pred',
+  'p-big': 'big',
+  'p-beb': 'beb',
+  'p-small': 'small',
+  'p-cock': 'cock'
+};
+
+const zoom = { open: false, idx: 0, edit: -1 };
+
+function zoomCard() {
+  return ZOOM_CARDS[zoom.idx] || ZOOM_CARDS[0];
+}
+
+function openZoom(key) {
+  const i = ZOOM_CARDS.findIndex((c) => c.key === key);
+  zoom.idx = i < 0 ? 0 : i;
+  zoom.open = true;
+  hideBeadEditor();
+  $('zoom').hidden = false;
+  renderZoom();
+  // the header and dots settle a hair after the first paint; re-fit once so the
+  // chart never ends up a pixel taller than its panel
+  requestAnimationFrame(() => { if (zoom.open) renderZoom(); });
+  haptic();
+}
+
+function closeZoom() {
+  if (!zoom.open) return;
+  zoom.open = false;
+  hideBeadEditor();
+  $('zoom').hidden = true;
+}
+
+function pageZoom(dir) {
+  if (!zoom.open) return;
+  const n = ZOOM_CARDS.length;
+  zoom.idx = (zoom.idx + dir + n) % n;
+  hideBeadEditor();
+  renderZoom();
+  haptic();
+}
+
+function fillZoomHead(meta) {
+  $('z-meta').textContent = meta;
+}
+
+function zoomGrid(kind, cols, rows, cell, innerAt) {
+  const grid = document.createElement('div');
+  grid.className = 'grid zgrid';
+  grid.dataset.kind = kind;
+  grid.style.gridAutoRows = cell + 'px';
+  grid.style.gridAutoColumns = cell + 'px';
+  grid.style.fontSize = cell + 'px';     // .cval scales from the cell
+  const frag = document.createDocumentFragment();
+  for (let c = 0; c < cols; c += 1) {
+    for (let r = 0; r < rows; r += 1) frag.appendChild(innerAt(r, c, cell));
+  }
+  grid.appendChild(frag);
+  return grid;
+}
+
+/** Enlarged predictor: same three rows, two outcome columns, drawn at size. */
+function buildZoomPredictor(pred) {
+  const wrap = document.createElement('div');
+  wrap.className = 'zpred';
+  let known = 0;
+  let bReds = 0;
+  let pReds = 0;
+
+  const head = (txt, cls) => {
+    const el = document.createElement('div');
+    el.className = 'zpred-head ' + cls;
+    el.textContent = txt;
+    return el;
+  };
+  const cell = (kind, mark) => {
+    const el = document.createElement('div');
+    el.className = 'zpred-cell';
+    el.innerHTML = predSym(kind, mark);
+    return el;
+  };
+
+  wrap.appendChild(head('Banker', 'b'));
+  wrap.appendChild(head('Player', 'p'));
+
+  PRED_ROWS.forEach((row) => {
+    const b = pred.B[row];
+    const p = pred.P[row];
+    if (b || p) known += 1;
+    if (b === 'R') bReds += 1;
+    if (p === 'R') pReds += 1;
+    wrap.appendChild(cell(row, b));
+    wrap.appendChild(cell(row, p));
+  });
+
+  fillZoomHead(known ? bReds + ' banker · ' + pReds + ' player' : 'needs more columns');
+  return wrap;
+}
+
+function renderZoom() {
+  if (!zoom.open) return;
+  const card = zoomCard();
+  const body = $('z-body');
+  const hands = activeShoe().hands;
+  const road = Roads.buildRoad(hands);
+  const W = Math.max(80, body.clientWidth || (window.innerWidth - 20));
+  const H = Math.max(60, body.clientHeight || (window.innerHeight - 70));
+
+  $('z-title').textContent = card.title;
+  body.innerHTML = '';
+
+  // one cell size that fits the complete chart inside the panel; the grid's
+  // own 1px border sits outside the cell box, so it is subtracted too
+  const fit = (cols, rows) => {
+    let cell = Math.min(
+      84,
+      Math.floor((W - 14) / Math.max(1, cols)),
+      Math.floor((H - 14) / Math.max(1, rows))
+    );
+    while (cell > 3 && (rows * cell + 2 > H || cols * cell + 2 > W)) cell -= 1;
+    return Math.max(3, cell);
+  };
+
+  if (card.key === 'pred') {
+    const el = buildZoomPredictor(Roads.predictor(road));
+    el.style.setProperty('--zpred', Math.max(16, Math.min(W / 7, H / 6)) + 'px');
+    body.appendChild(el);
+  } else if (card.key === 'bead') {
+    const cols = Math.max(1, Math.ceil(hands.length / ROWS));
+    const cell = fit(cols, ROWS);
+    body.appendChild(zoomGrid('bead', cols, ROWS, cell, (r, c) => {
+      const index = c * ROWS + r;
+      const hand = hands[index];
+      const el = cellEl(r, c, beadInner(hand));
+      if (hand) {
+        el.classList.add('has-hand');
+        el.dataset.hand = String(index);
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-label',
+          'Hand ' + (index + 1) + ', ' + HAND_NAMES[hand.o] + ', tap to edit');
+      }
+      return el;
+    }));
+    fillZoomHead(hands.length
+      ? hands.length + ' hands · tap a bead to edit'
+      : 'no hands yet');
+  } else if (card.key === 'big') {
+    const cols = Math.max(1, road.columns.length);
+    const cell = fit(cols, ROWS);
+    body.appendChild(zoomGrid('big', cols, ROWS, cell, (r, c) =>
+      cellEl(r, c, bigInner(cellAt(road, r, c)))));
+    fillZoomHead(road.columns.length + ' columns · ' + hands.length + ' hands');
+  } else {
+    const depth = card.key === 'beb' ? 1 : card.key === 'small' ? 2 : 3;
+    const laid = Roads.layoutMarks(Roads.derivedMarks(road, depth));
+    const cols = Math.max(1, laid.colCount);
+    const cell = fit(cols, ROWS);
+    body.appendChild(zoomGrid(card.key, cols, ROWS, cell, (r, c) =>
+      cellEl(r, c, derivedInner(laid.cells.get(r + ':' + c)))));
+    fillZoomHead(laid.colCount + ' marks');
+  }
+
+  renderZoomDots();
+}
+
+function renderZoomDots() {
+  const nav = $('z-dots');
+  nav.innerHTML = '';
+  ZOOM_CARDS.forEach((card, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'zoom-dot' + (i === zoom.idx ? ' on' : '');
+    b.setAttribute('aria-label', card.title);
+    b.addEventListener('click', () => {
+      zoom.idx = i;
+      hideBeadEditor();
+      renderZoom();
+    });
+    nav.appendChild(b);
+  });
+}
+
+/* ---------------- bead editor ---------------- */
+
+function hideBeadEditor() {
+  zoom.edit = -1;
+  $('z-edit').hidden = true;
+}
+
+function openBeadEditor(index) {
+  if (!activeShoe().hands[index]) return;
+  zoom.edit = index;
+  $('z-edit').hidden = false;
+  refreshBeadEditor();
+  haptic();
+}
+
+function beadTags(hand) {
+  const tags = [];
+  if (typeof hand.v === 'number') tags.push('value ' + hand.v);
+  if (hand.bp) tags.push('B pair');
+  if (hand.pp) tags.push('P pair');
+  if (hand.nat) tags.push('natural');
+  return tags;
+}
+
+function refreshBeadEditor() {
+  const hand = activeShoe().hands[zoom.edit];
+  if (!hand) { hideBeadEditor(); return; }
+
+  const tags = beadTags(hand);
+  $('z-edit-title').textContent = 'Hand ' + (zoom.edit + 1) + ' · ' + HAND_NAMES[hand.o] +
+    (tags.length ? ' · ' + tags.join(' · ') : '');
+
+  Array.prototype.forEach.call(document.querySelectorAll('#z-edit-out .eo'), (b) => {
+    const on = b.dataset.o === hand.o;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+
+  const vals = $('z-edit-vals');
+  vals.innerHTML = '';
+  [null].concat(PAD_VALUES).forEach((v) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'eo val';
+    const on = v === null ? typeof hand.v !== 'number' : hand.v === v;
+    if (on) b.classList.add('on');
+    b.textContent = v === null ? '—' : String(v);
+    b.setAttribute('aria-label', v === null ? 'No value' : 'Value ' + v);
+    b.addEventListener('click', () => setBeadValue(v));
+    vals.appendChild(b);
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('#z-edit .eo.flag'), (b) => {
+    const on = !!hand[b.dataset.f];
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function afterBeadEdit() {
+  saveState();
+  refreshBeadEditor();
+  renderZoom();
+  render();
+  haptic();
+}
+
+function setBeadOutcome(o) {
+  const hand = activeShoe().hands[zoom.edit];
+  if (!hand || hand.o === o) return;
+  playClip(o);
+  hand.o = o;
+  afterBeadEdit();
+}
+
+function setBeadValue(v) {
+  const hand = activeShoe().hands[zoom.edit];
+  if (!hand) return;
+  if (v === null) delete hand.v;
+  else hand.v = v;
+  afterBeadEdit();
+}
+
+function toggleBeadFlag(key) {
+  const hand = activeShoe().hands[zoom.edit];
+  if (!hand) return;
+  hand[key] = hand[key] ? 0 : 1;
+  afterBeadEdit();
+}
+
+function deleteBead() {
+  const shoe = activeShoe();
+  const i = zoom.edit;
+  if (!shoe.hands[i]) return;
+  shoe.hands.splice(i, 1);
+  hideBeadEditor();
+  saveState();
+  renderZoom();
+  render();
+  flash('Hand ' + (i + 1) + ' deleted');
+  haptic();
+}
+
+/* ---------------- zoom wiring ---------------- */
+
+function bindZoom() {
+  $('z-close').addEventListener('click', closeZoom);
+
+  // Tap a card to enlarge it. A drag (horizontal scroll of a road) or a long
+  // press is not a tap, so those still behave normally.
+  let tapDown = null;
+  window.addEventListener('pointerdown', (ev) => {
+    tapDown = null;
+    if (zoom.open || ev.button > 0) return;
+    const panel = ev.target.closest && ev.target.closest('#board .panel');
+    if (!panel) return;
+    if (ev.target.closest('button, input, select, textarea, .btn')) return;
+    tapDown = { panel: panel, x: ev.clientX, y: ev.clientY, t: Date.now() };
+  }, true);
+
+  window.addEventListener('pointerup', (ev) => {
+    if (!tapDown) return;
+    const d = tapDown;
+    tapDown = null;
+    const moved = Math.sqrt(Math.pow(ev.clientX - d.x, 2) + Math.pow(ev.clientY - d.y, 2));
+    if (moved > 12 || Date.now() - d.t > 800) return;   // scrolled or held
+    const key = PANEL_KEYS[d.panel.id];
+    if (key) openZoom(key);
+  }, true);
+
+  // Swipe paging / dismiss, and tap-to-edit on a bead.
+  let zDown = null;
+  const stage = $('zoom');
+
+  stage.addEventListener('pointerdown', (ev) => {
+    if (ev.target.closest('.bead-edit, .zoom-close, .zoom-dot, .zoom-head')) { zDown = null; return; }
+    zDown = { x: ev.clientX, y: ev.clientY, t: Date.now(), target: ev.target };
+  });
+
+  stage.addEventListener('pointerup', (ev) => {
+    if (!zDown) return;
+    const d = zDown;
+    zDown = null;
+    const dx = ev.clientX - d.x;
+    const dy = ev.clientY - d.y;
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
+
+    if (adx < 10 && ady < 10) {
+      const cell = d.target.closest && d.target.closest('[data-hand]');
+      if (cell && zoomCard().key === 'bead') openBeadEditor(Number(cell.dataset.hand));
+      return;
+    }
+    if (adx > 46 && adx > ady * 1.15) { pageZoom(dx < 0 ? 1 : -1); return; }
+    if (ady > 60 && ady > adx * 1.15) closeZoom();
+  });
+
+  stage.addEventListener('pointercancel', () => { zDown = null; });
+
+  $('z-edit-out').addEventListener('click', (ev) => {
+    const b = ev.target.closest('.eo');
+    if (b) setBeadOutcome(b.dataset.o);
+  });
+  $('z-edit').addEventListener('click', (ev) => {
+    const f = ev.target.closest('.eo.flag');
+    if (f) toggleBeadFlag(f.dataset.f);
+  });
+  $('z-edit-done').addEventListener('click', hideBeadEditor);
+  $('z-edit-del').addEventListener('click', deleteBead);
 }
 
 /* ---------------- actions ---------------- */
@@ -1076,6 +1457,7 @@ function renderHistory() {
 
 function bind() {
   bindScan();
+  bindZoom();
   $('btn-add').addEventListener('click', openEntry);
   $('btn-undo').addEventListener('click', undo);
   $('btn-menu').addEventListener('click', openMenu);
@@ -1123,6 +1505,25 @@ function bind() {
     const key = ev.key.toLowerCase();
     const entryOpen = !$('entry').hidden;
 
+    // the enlarged card owns the keyboard while it is open
+    if (zoom.open) {
+      if (key === 'escape') {
+        ev.preventDefault();
+        if (!$('z-edit').hidden) hideBeadEditor();
+        else closeZoom();
+      } else if (key === 'arrowleft') {
+        ev.preventDefault();
+        pageZoom(-1);
+      } else if (key === 'arrowright') {
+        ev.preventDefault();
+        pageZoom(1);
+      } else if (key === 'x') {
+        ev.preventDefault();
+        closeZoom();
+      }
+      return;
+    }
+
     if (key === 'escape') {
       if (!$('scan').hidden) closeScan();
       else if (entryOpen) closeEntry();
@@ -1152,7 +1553,10 @@ function bind() {
   let raf = null;
   const relayout = () => {
     cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(() => render());
+    raf = requestAnimationFrame(() => {
+      render();
+      if (zoom.open) renderZoom();
+    });
   };
   window.addEventListener('resize', relayout);
   window.addEventListener('orientationchange', () => setTimeout(relayout, 120));

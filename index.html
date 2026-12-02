@@ -194,6 +194,48 @@
   <input type="file" id="s-file" accept="image/*" hidden />
 </div>
 
+<!-- ============ ENLARGED CARD ============ -->
+<div id="zoom" hidden>
+  <header class="zoom-head">
+    <h2 id="z-title">Bead Plate</h2>
+    <span class="zoom-meta" id="z-meta"></span>
+    <button class="zoom-close" id="z-close" type="button" aria-label="Close enlarged card">&times;</button>
+  </header>
+
+  <div class="zoom-body" id="z-body"></div>
+
+  <nav class="zoom-dots" id="z-dots" aria-label="Cards"></nav>
+
+  <!-- bead editor: edit any hand out of order without touching the others -->
+  <div class="bead-edit" id="z-edit" hidden>
+    <header class="bead-edit-head">
+      <b id="z-edit-title">Hand 1</b>
+      <button class="btn ghost small" id="z-edit-done" type="button">Done</button>
+    </header>
+
+    <div class="bead-edit-label">Result</div>
+    <div class="bead-edit-row" id="z-edit-out">
+      <button class="eo b" data-o="B" type="button">Banker</button>
+      <button class="eo p" data-o="P" type="button">Player</button>
+      <button class="eo t" data-o="T" type="button">Tie</button>
+    </div>
+
+    <div class="bead-edit-label">Hand value</div>
+    <div class="bead-edit-vals" id="z-edit-vals"></div>
+
+    <div class="bead-edit-label">Flags</div>
+    <div class="bead-edit-row">
+      <button class="eo flag" data-f="bp" type="button">Banker Pair</button>
+      <button class="eo flag" data-f="pp" type="button">Player Pair</button>
+      <button class="eo flag" data-f="nat" type="button">Natural</button>
+    </div>
+
+    <div class="bead-edit-foot">
+      <button class="btn" id="z-edit-del" type="button">Delete hand</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast" hidden></div>
 
 <script src="roads.js" defer></script>

@@ -1,5 +1,5 @@
 /* Baccarat Scoreboard - offline app shell */
-const CACHE = 'baccarat-scoreboard-v8';
+const CACHE = 'baccarat-scoreboard-v9';
 const ASSETS = [
   './',
   './index.html',
