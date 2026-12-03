@@ -135,6 +135,7 @@
       <button class="sheet-btn" id="m-history" type="button"><b>History</b><span id="m-history-meta">No archived shoes</span></button>
       <button class="sheet-btn toggle" id="m-sound" type="button"><b>Sound</b><span id="m-sound-state">On</span></button>
       <button class="sheet-btn toggle" id="m-haptics" type="button"><b>Haptics</b><span id="m-haptics-state">On</span></button>
+      <div class="build-line">Version <b id="m-build">dev</b></div>
     </div>
   </div>
 </div>
@@ -179,12 +180,15 @@
         <button class="btn small" id="s-auto" type="button">Auto place</button>
         <button class="btn small" id="s-read" type="button">Read crop</button>
       </div>
-      <label class="scan-slider">
-        <span>Level <b id="s-rot-val">0&deg;</b></span>
-        <input type="range" id="s-rot" min="-12" max="12" step="0.5" value="0" />
-      </label>
+      <div class="scan-level">
+        <span class="scan-level-label">Level</span>
+        <button class="btn small step" id="s-rot-dec" type="button" aria-label="Level down one percent">&minus;</button>
+        <input type="range" id="s-rot" min="-12" max="12" step="1" value="0" aria-label="Level in degrees" />
+        <button class="btn small step" id="s-rot-inc" type="button" aria-label="Level up one percent">+</button>
+        <b id="s-rot-val">0&deg;</b>
+      </div>
       <div class="scan-status" id="s-status">No picture loaded.</div>
-      <div class="scan-strip" id="s-strip"></div>
+      <div class="scan-strip" id="s-strip" aria-label="Bead plate preview"></div>
       <div class="scan-hint">
         Drag the box over the bead plate. Tap any bead to change it:
         Banker &rarr; Player &rarr; Tie &rarr; empty.

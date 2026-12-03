@@ -855,6 +855,9 @@ body {
 
 .crop {
   position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
   border: 2px solid var(--gold);
   box-shadow: 0 0 0 9999px rgba(4, 14, 10, .45);
   cursor: move;
@@ -912,9 +915,24 @@ body {
 .btn.small { font-size: clamp(9px, 1.7vh, 12px); padding: 5px 9px; }
 .btn[aria-pressed="true"] { background: var(--gold); color: #0b2419; border-color: var(--gold); }
 
-.scan-slider { display: flex; flex-direction: column; gap: 2px; font-size: clamp(9px, 1.6vh, 12px); color: #a9c2b1; }
-.scan-slider b { color: #f3e7c8; }
-.scan-slider input { width: 100%; accent-color: var(--gold); }
+.scan-level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: clamp(9px, 1.6vh, 12px);
+  color: #a9c2b1;
+}
+.scan-level-label { flex: 0 0 auto; }
+.scan-level b { color: #f3e7c8; flex: 0 0 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.scan-level input { flex: 1 1 auto; min-width: 40px; accent-color: var(--gold); }
+.scan-level .step {
+  flex: 0 0 auto;
+  min-width: 26px;
+  padding: 5px 0;
+  font-size: clamp(11px, 2vh, 15px);
+  line-height: 1;
+  font-weight: 800;
+}
 
 .scan-status {
   font-size: clamp(9px, 1.7vh, 12px);
@@ -927,22 +945,29 @@ body {
 .scan-status b { color: var(--gold); }
 .scan-status .warn { color: #f5b357; }
 
+/* Bead-plate preview: six rows, filling top-left downwards, then the next
+   column right — the same reading order as every other bead plate. */
 .scan-strip {
   flex: 1 1 auto;
   min-height: 40px;
-  overflow-y: auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(6, var(--chip));
+  grid-auto-columns: var(--chip);
+  align-content: start;
+  justify-content: start;
   gap: 3px;
   padding: 4px;
   background: rgba(0, 0, 0, .18);
   border-radius: 7px;
+  --chip: clamp(15px, 3.2vh, 22px);
 }
 .scan-chip {
-  width: clamp(15px, 3.2vh, 22px);
-  height: clamp(15px, 3.2vh, 22px);
-  border-radius: 4px;
+  width: var(--chip);
+  height: var(--chip);
+  border-radius: 50%;
   border: 1px solid rgba(0, 0, 0, .3);
   font-size: clamp(8px, 1.5vh, 11px);
   font-weight: 800;
@@ -953,11 +978,21 @@ body {
   cursor: pointer;
   padding: 0;
 }
+.scan-chip.empty { background: rgba(255, 255, 255, .06); border-style: dashed; border-color: rgba(255, 255, 255, .2); cursor: default; }
 .scan-chip.b { background: #c22834; }
 .scan-chip.p { background: #1f4fb0; }
 .scan-chip.t { background: #1a8a44; }
 
 .scan-hint { font-size: clamp(8px, 1.5vh, 11px); color: #8fae99; line-height: 1.35; }
+
+.build-line {
+  margin-top: 2px;
+  padding: 6px 10px;
+  font-size: clamp(9px, 1.6vh, 12px);
+  color: #8fae99;
+  text-align: center;
+}
+.build-line b { color: #cfe0d3; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 620px) and (orientation: portrait) {
   .scan-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }

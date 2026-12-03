@@ -10,6 +10,10 @@ const ROWS = 6;              // every road is 6 rows tall
 const MAX_SHOES = 40;        // keep localStorage small
 const HAND_NAMES = { B: 'Banker', P: 'Player', T: 'Tie' };
 
+// CI stamps this with the build number so you can tell which APK is installed.
+// Shown in the menu; never used for logic.
+const APP_BUILD = 'build-15 (web)';
+
 const DEFAULT_SETTINGS = { sound: true, haptics: true };
 
 let state = loadState();
@@ -965,6 +969,9 @@ function closeScan() {
   scanEl('s-stage').classList.remove('has-image');
   scanEl('s-crop').hidden = true;
   scanEl('s-canvas').getContext('2d').clearRect(0, 0, 1e4, 1e4);
+  scan.off = null;
+  scan.offRot = null;
+  scan.offImg = null;
   scanEl('s-strip').innerHTML = '';
   scanEl('s-status').textContent = 'No picture loaded.';
   scanEl('s-import').disabled = true;
@@ -973,74 +980,136 @@ function closeScan() {
   scanEl('s-read').disabled = true;
 }
 
-/** Size the canvas to the stage and paint the picture, levelled by scan.rot.
- *  Two buffers: the visible one for display, and an offscreen one at full
- *  working resolution that the reader actually samples. Reading back the
- *  display canvas would halve the pixel size on a phone and throw away the
- *  detail the bead detector needs.
+/**
+ * Paint the visible canvas. Cheap enough to run on every pointer move: the
+ * display buffer stays on the GPU (no willReadFrequently) and drops to the fast
+ * resampler while the finger is down, then re-renders sharp when it lifts.
  */
-function layoutScan() {
+function paintStage(rough) {
   const stage = scanEl('s-stage');
   const view = scanEl('s-canvas');
   if (!scan.img) return;
   const W = Math.max(80, stage.clientWidth);
   const H = Math.max(60, stage.clientHeight);
-  view.width = W;
-  view.height = H;
-  const ctx = view.getContext('2d', { willReadFrequently: true });
+  if (view.width !== W || view.height !== H) {
+    view.width = W;
+    view.height = H;
+  }
+  const ctx = scan.ctx || view.getContext('2d');
   scan.ctx = ctx;
   ctx.clearRect(0, 0, W, H);
 
+  const s = fitScale(W, H);
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(scan.rot * Math.PI / 180);
+  ctx.scale(s, s);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = rough ? 'low' : 'high';
+  ctx.drawImage(scan.img, -scan.img.width / 2, -scan.img.height / 2);
+  ctx.restore();
+
+  // remember where the canvas sits inside the stage so moving the crop box and
+  // drawing the review grid never has to measure the DOM again
+  scan.rect = { ox: view.offsetLeft, oy: view.offsetTop };
+  scan.stageW = W;
+  scan.stageH = H;
+}
+
+/** Scale that fits the levelled picture inside the stage. */
+function fitScale(W, H) {
   const rad = scan.rot * Math.PI / 180;
   const iw = scan.img.width;
   const ih = scan.img.height;
   const bw = Math.abs(iw * Math.cos(rad)) + Math.abs(ih * Math.sin(rad));
   const bh = Math.abs(iw * Math.sin(rad)) + Math.abs(ih * Math.cos(rad));
-  const s = Math.min(W / bw, H / bh) * 0.98;
-  ctx.save();
-  ctx.translate(W / 2, H / 2);
-  ctx.rotate(rad);
-  ctx.scale(s, s);
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(scan.img, -iw / 2, -ih / 2);
-  ctx.restore();
+  return Math.min(W / bw, H / bh) * 0.98;
+}
 
-  // Full-resolution buffer for the reader. Its scale is chosen from the image,
-  // not from the panel: on a short landscape stage the fitted image would be
-  // a fifth of its native size, and beads would arrive at the detector too
-  // small to survive. q is offscreen pixels per CSS pixel.
-  const sCss = Math.min(W / bw, H / bh) * 0.98;
+/**
+ * Rebuild the full-resolution buffer the reader samples. Its scale is chosen
+ * from the image, not from the panel: on a short landscape stage the fitted
+ * image is a fifth of its native size and beads arrive too small to survive.
+ * q is offscreen pixels per CSS pixel. This is the expensive step, so it runs
+ * only when a read is actually about to happen or the level has settled.
+ */
+function buildOffscreen() {
+  if (!scan.img) return;
+  const view = scanEl('s-canvas');
+  const W = view.width;
+  const H = view.height;
+  const iw = scan.img.width;
+  const ih = scan.img.height;
+  const sCss = fitScale(W, H);
   const targetLong = Math.min(Math.max(iw, ih), 1800);
   let q = sCss > 0 ? (targetLong / Math.max(iw, ih)) / sCss : 1;
   q = Math.min(4, Math.max(1, q));
   while (W * q * H * q > 6e6 && q > 1) q = Math.max(1, q * 0.85);
+
   const off = scan.off || document.createElement('canvas');
-  off.width = Math.max(40, Math.round(W * q));
-  off.height = Math.max(40, Math.round(H * q));
+  const ow = Math.max(40, Math.round(W * q));
+  const oh = Math.max(40, Math.round(H * q));
+  if (off.width !== ow || off.height !== oh) { off.width = ow; off.height = oh; }
   const octx = off.getContext('2d', { willReadFrequently: true });
-  octx.clearRect(0, 0, off.width, off.height);
+  octx.clearRect(0, 0, ow, oh);
   octx.save();
-  octx.translate(off.width / 2, off.height / 2);
-  octx.rotate(rad);
+  octx.translate(ow / 2, oh / 2);
+  octx.rotate(scan.rot * Math.PI / 180);
   octx.scale(sCss * q, sCss * q);
   octx.imageSmoothingQuality = 'high';
   octx.drawImage(scan.img, -iw / 2, -ih / 2);
   octx.restore();
   scan.off = off;
   scan.ss = q;
+  scan.offRot = scan.rot;
+  scan.offImg = scan.img;
+}
 
+/** Build the read buffer only if the picture or the level moved since last time. */
+function ensureOffscreen() {
+  if (!scan.off || scan.offRot !== scan.rot || scan.offImg !== scan.img) buildOffscreen();
+}
+
+/**
+ * Repaint on the next frame, at most once per frame. Rotation used to call the
+ * whole layout (both canvases, high-quality resample, DOM measurement) on every
+ * single input event, which is what made the slider feel sticky.
+ */
+function queuePaint(rough) {
+  if (rough) scan.rough = true;
+  if (scan.raf) return;
+  scan.raf = requestAnimationFrame(() => {
+    scan.raf = 0;
+    const r = scan.rough;
+    scan.rough = false;
+    paintStage(r);
+    placeCrop();
+  });
+}
+
+/** Layout after a picture loads, the panel resizes, or the level changes. */
+function layoutScan() {
+  if (!scan.img) return;
+  if (scan.raf) { cancelAnimationFrame(scan.raf); scan.raf = 0; }
+  paintStage(true);
   placeCrop();
-  if (scan.result) drawScanGrid();
+  clearTimeout(scan.settle);
+  scan.settle = setTimeout(() => {
+    paintStage(false);
+    if (scan.result && scan.space === 'full') drawScanGrid();
+  }, 130);
 }
 
 function stageRect() { return scanEl('s-stage').getBoundingClientRect(); }
 
 function setCrop(x, y, w, h) {
-  const stage = stageRect();
-  w = Math.max(40, Math.min(stage.width - 4, w));
-  h = Math.max(40, Math.min(stage.height - 4, h));
-  x = Math.max(0, Math.min(stage.width - w, x));
-  y = Math.max(0, Math.min(stage.height - h, y));
+  const view = scanEl('s-canvas');
+  const W = scan.stageW || view.width || stageRect().width;
+  const H = scan.stageH || view.height || stageRect().height;
+  w = Math.max(40, Math.min(W - 4, w));
+  h = Math.max(40, Math.min(H - 4, h));
+  x = Math.max(0, Math.min(W - w, x));
+  y = Math.max(0, Math.min(H - h, y));
   scan.crop = { x, y, w, h };
   placeCrop();
 }
@@ -1048,13 +1117,10 @@ function setCrop(x, y, w, h) {
 function placeCrop() {
   const el = scanEl('s-crop');
   if (!scan.crop) { el.hidden = true; return; }
-  const view = scanEl('s-canvas').getBoundingClientRect();
-  const stage = stageRect();
-  const ox = view.left - stage.left;
-  const oy = view.top - stage.top;
+  const ox = scan.rect ? scan.rect.ox : 0;
+  const oy = scan.rect ? scan.rect.oy : 0;
   el.hidden = false;
-  el.style.left = (ox + scan.crop.x) + 'px';
-  el.style.top = (oy + scan.crop.y) + 'px';
+  el.style.transform = 'translate3d(' + (ox + scan.crop.x) + 'px,' + (oy + scan.crop.y) + 'px,0)';
   el.style.width = scan.crop.w + 'px';
   el.style.height = scan.crop.h + 'px';
 }
@@ -1073,6 +1139,7 @@ function defaultCrop() {
  */
 function readWhole() {
   if (!scan.img) return false;
+  ensureOffscreen();
   const src = scan.off || scanEl('s-canvas');
   const data = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, src.width, src.height);
   const res = Reader.read(data, { swap: scan.swap });
@@ -1142,6 +1209,7 @@ function autoPlace() {
 /** Read the cropped region into an editable cell grid. */
 function readCrop() {
   if (!scan.img || !scan.crop) return;
+  ensureOffscreen();
   const ss = scan.ss || 1;
   const off = scan.off;
   const src = off || scanEl('s-canvas');
@@ -1177,13 +1245,12 @@ function drawScanGrid() {
   Array.prototype.slice.call(stage.querySelectorAll('.scan-cell')).forEach((n) => n.remove());
   if (!scan.result) return;
   if (!scan.crop && scan.space !== 'full') return;
-  const view = scanEl('s-canvas').getBoundingClientRect();
-  const st = stageRect();
   // A whole-frame read reports coordinates in the frame; a crop read reports
-  // them inside the crop. Offset by the crop only in the second case.
+  // them inside the crop. Offset by the crop only in the second case. The
+  // canvas position comes from the cached paint pass, not a fresh measurement.
   const cropOff = scan.space === 'crop' ? scan.crop : { x: 0, y: 0 };
-  const ox = view.left - st.left + cropOff.x;
-  const oy = view.top - st.top + cropOff.y;
+  const ox = (scan.rect ? scan.rect.ox : 0) + cropOff.x;
+  const oy = (scan.rect ? scan.rect.oy : 0) + cropOff.y;
   const res = scan.result;
   const originX = res.origin.x;
   const originY = res.origin.y;
@@ -1241,14 +1308,36 @@ function updateStrip() {
   const seq = scanSequence();
   const strip = scanEl('s-strip');
   strip.innerHTML = '';
-  seq.forEach((hand) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'scan-chip ' + hand.o.toLowerCase();
-    b.textContent = hand.o;
-    b.addEventListener('click', () => cycleCell(hand.c, hand.r));
-    strip.appendChild(b);
-  });
+
+  // Draw it as a bead plate, not a ribbon: six rows, filling down the first
+  // column from the top left, then the next column to the right. Empty slots
+  // are kept as placeholders so a short column does not pull the next column's
+  // beads up into its gaps.
+  const cols = scan.cells.length
+    ? Math.max.apply(null, scan.cells.map((c) => c.c).concat([0])) + 1
+    : 0;
+  let n = 0;
+  for (let c = 0; c < cols; c += 1) {
+    for (let r = 0; r < ROWS; r += 1) {
+      const cell = scanCellAt(c, r);
+      if (!cell) {
+        const gap = document.createElement('span');
+        gap.className = 'scan-chip empty';
+        strip.appendChild(gap);
+        continue;
+      }
+      n += 1;
+      const hand = { o: SCAN_OUT[cell.cls], c: c, r: r };
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'scan-chip ' + hand.o.toLowerCase();
+      b.textContent = hand.o;
+      b.title = 'Hand ' + n;
+      b.setAttribute('aria-label', 'Hand ' + n + ': ' + (hand.o === 'B' ? 'Banker' : hand.o === 'P' ? 'Player' : 'Tie'));
+      b.addEventListener('click', () => cycleCell(hand.c, hand.r));
+      strip.appendChild(b);
+    }
+  }
 
   const btn = scanEl('s-import');
   btn.disabled = seq.length === 0;
@@ -1329,15 +1418,25 @@ function bindScan() {
     img.src = url;
   });
 
-  scanEl('s-rot').addEventListener('input', (ev) => {
-    scan.rot = Number(ev.target.value);
-    scanEl('s-rot-val').textContent = scan.rot + '°';
-    layoutScan();
-  });
-  scanEl('s-rot').addEventListener('change', () => {
-    if (scan.space === 'full') { if (!readWhole()) autoPlace(); }
-    else if (scan.crop) readCrop();
-  });
+  // Level: the slider and the -/+ keys both move it one degree at a time.
+  // Repainting is coalesced to one frame and the re-read waits until the level
+  // stops moving, so dragging the lever stays responsive on a phone.
+  const setLevel = (deg) => {
+    const v = Math.max(-12, Math.min(12, Math.round(deg)));
+    if (v === scan.rot) return;
+    scan.rot = v;
+    scanEl('s-rot').value = String(v);
+    scanEl('s-rot-val').textContent = v + '\u00b0';
+    queuePaint(true);
+    clearTimeout(scan.relevel);
+    scan.relevel = setTimeout(() => {
+      if (scan.space === 'full') readWhole();
+      else if (scan.crop) readCrop();
+    }, 240);
+  };
+  scanEl('s-rot').addEventListener('input', (ev) => setLevel(Number(ev.target.value)));
+  scanEl('s-rot-dec').addEventListener('click', () => setLevel(scan.rot - 1));
+  scanEl('s-rot-inc').addEventListener('click', () => setLevel(scan.rot + 1));
 
   scanEl('s-swap').addEventListener('click', () => {
     scan.swap = !scan.swap;
@@ -1391,6 +1490,7 @@ function closeSheets() { $('menu').hidden = true; $('history').hidden = true; }
 function updateMenuLabels() {
   $('m-sound-state').textContent = state.settings.sound ? 'On' : 'Off';
   $('m-haptics-state').textContent = state.settings.haptics ? 'On' : 'Off';
+  $('m-build').textContent = APP_BUILD;
   const archived = state.shoes.filter((s) => s.id !== state.activeId && s.hands.length);
   $('m-history-meta').textContent = archived.length
     ? archived.length + ' archived shoe' + (archived.length === 1 ? '' : 's')
