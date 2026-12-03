@@ -12,7 +12,7 @@ const HAND_NAMES = { B: 'Banker', P: 'Player', T: 'Tie' };
 
 // CI stamps this with the build number so you can tell which APK is installed.
 // Shown in the menu; never used for logic.
-const APP_BUILD = 'build-15 (web)';
+const APP_BUILD = 'dev';
 
 const DEFAULT_SETTINGS = { sound: true, haptics: true };
 
@@ -152,7 +152,7 @@ function headHeight(sel) {
 }
 
 function layoutBoard(hands, road, lays) {
-  const board = $('board');
+  const board = $('page-board');
   const GAP = 6;
   const H = Math.max(120, board.clientHeight - 6);       // padding-top only
   const bigW = Math.max(80, $('big-scroll').clientWidth);
@@ -338,12 +338,14 @@ function render(opts = {}) {
   renderDerived('cockroad', lays.cock, lay.mini.cols);
   renderStats(stats);
   renderEntryState(stats);
+  const trendLay = renderTrend(hands, road);
 
   $('btn-undo').disabled = hands.length === 0;
   $('e-undo').disabled = hands.length === 0;
 
   requestAnimationFrame(() => {
     scrollToEnd('big-scroll', lay.big.cell, road.columns.length);
+    scrollToEnd('big2-scroll', trendLay.cell, trendLay.content);
     scrollToEnd('beb-scroll', lay.mini.cell, lays.beb.colCount);
     scrollToEnd('small-scroll', lay.mini.cell, lays.small.colCount);
     scrollToEnd('cock-scroll', lay.mini.cell, lays.cock.colCount);
@@ -387,6 +389,268 @@ function renderEntryState(stats) {
   }
 }
 
+/* ---------------- running total chart ----------------
+   One point per hand. A Banker win steps the line up one, a Player win steps it
+   down one, and a Tie steps right without moving — the way a trend (derby) board
+   at the table reads. The y scale is whole numbers symmetric around zero, so the
+   zero line always sits in the middle no matter how lopsided the shoe is. */
+
+const NET_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
+const NET_COLOR = {
+  b: '#cf3127',
+  p: '#1d5fa8',
+  t: '#1f8a4c',
+  ink: '#2b2117',
+  soft: '#6d5b44',
+  grid: 'rgba(43, 33, 23, .13)',
+  zero: 'rgba(43, 33, 23, .42)'
+};
+
+function netSeries(hands) {
+  const pts = [{ i: 0, net: 0, o: null }];
+  let net = 0;
+  hands.forEach((h, i) => {
+    if (h.o === 'B') net += 1;
+    else if (h.o === 'P') net -= 1;
+    pts.push({ i: i + 1, net: net, o: h.o });
+  });
+  return pts;
+}
+
+function netLabel(v) {
+  return v > 0 ? '+' + v : String(v);
+}
+
+function netStep(range) {
+  if (range <= 12) return 1;
+  if (range <= 24) return 2;
+  if (range <= 60) return 5;
+  if (range <= 120) return 10;
+  return 20;
+}
+
+/**
+ * Draws the running-total line into `canvas` and returns { net, top, bot, n }.
+ * Everything is measured from the canvas box, so the same function serves the
+ * half-height board panel and the full-screen enlarged card.
+ */
+function drawNetChart(canvas, hands) {
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  const W = Math.max(48, Math.round(rect.width));
+  const H = Math.max(40, Math.round(rect.height));
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  const pxW = Math.round(W * dpr);
+  const pxH = Math.round(H * dpr);
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW;
+    canvas.height = pxH;
+  }
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+
+  const pts = netSeries(hands);
+  const n = hands.length;
+
+  let lo = 0;
+  let hi = 0;
+  pts.forEach((p) => {
+    if (p.net < lo) lo = p.net;
+    if (p.net > hi) hi = p.net;
+  });
+  // at least +-2 so an empty or one-sided shoe still shows a readable scale
+  const span = Math.max(2, hi, -lo);
+  const top = span;
+  const bot = -span;
+
+  const F = Math.max(8, Math.min(14, Math.round(H * 0.085)));
+  const padL = Math.round(F * 2.3) + 8;
+  const padR = 10;
+  const padT = Math.round(F * 0.75);
+  const padB = Math.round(F * 1.6);
+  const x0 = padL;
+  const x1 = Math.max(padL + 12, W - padR);
+  const y0 = padT;
+  const y1 = Math.max(padT + 12, H - padB);
+  const xAt = (i) => (n === 0 ? x0 : x0 + (i / n) * (x1 - x0));
+  const yAt = (v) => y0 + ((top - v) / (top - bot)) * (y1 - y0);
+
+  g.font = F + 'px ' + NET_FONT;
+
+  // horizontal guide per whole unit, with the zero line heavier
+  const step = netStep(top - bot);
+  g.textAlign = 'right';
+  g.textBaseline = 'middle';
+  for (let v = bot; v <= top; v += step) {
+    const y = Math.round(yAt(v)) + 0.5;
+    g.strokeStyle = v === 0 ? NET_COLOR.zero : NET_COLOR.grid;
+    g.lineWidth = v === 0 ? 1.4 : 1;
+    g.beginPath();
+    g.moveTo(x0, y);
+    g.lineTo(x1, y);
+    g.stroke();
+    g.fillStyle = v === 0 ? NET_COLOR.ink : NET_COLOR.soft;
+    g.fillText(netLabel(v), x0 - 5, y);
+  }
+
+  // the line, one coloured step per hand: red up, blue down, green flat
+  g.lineWidth = Math.max(1.5, Math.min(3.4, H * 0.022));
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  for (let i = 1; i <= n; i += 1) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    g.strokeStyle = b.o === 'B' ? NET_COLOR.b : b.o === 'P' ? NET_COLOR.p : NET_COLOR.t;
+    g.beginPath();
+    g.moveTo(xAt(a.i), yAt(a.net));
+    g.lineTo(xAt(b.i), yAt(b.net));
+    g.stroke();
+  }
+
+  // a dot per hand, dropped once they would smear together
+  const gap = n ? (x1 - x0) / n : 0;
+  if (gap >= 5.5) {
+    const r = Math.max(1.6, Math.min(3.4, gap * 0.3));
+    g.fillStyle = NET_COLOR.ink;
+    g.beginPath();
+    g.arc(xAt(0), yAt(0), r * 0.85, 0, Math.PI * 2);
+    g.fill();
+    for (let i = 1; i <= n; i += 1) {
+      g.fillStyle = pts[i].o === 'B' ? NET_COLOR.b : pts[i].o === 'P' ? NET_COLOR.p : NET_COLOR.t;
+      g.beginPath();
+      g.arc(xAt(i), yAt(pts[i].net), r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  // hand numbers along the bottom
+  g.textAlign = 'center';
+  g.textBaseline = 'top';
+  g.fillStyle = NET_COLOR.soft;
+  const every = n <= 10 ? 1 : n <= 30 ? 5 : n <= 60 ? 10 : Math.ceil(n / 18);
+  for (let i = every; i <= n; i += every) {
+    g.fillText(String(i), xAt(i), y1 + 3);
+  }
+
+  if (!n) {
+    g.fillStyle = NET_COLOR.soft;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('Record hands to draw the line', (x0 + x1) / 2, (y0 + y1) / 2);
+  }
+
+  return { net: pts[n].net, top, bot, n };
+}
+
+/** Big road + chart on page two. Sized from the live boxes like layoutBoard. */
+function layoutTrend(road) {
+  const sc = $('big2-scroll');
+  const W = Math.max(60, sc.clientWidth);
+  const H = Math.max(36, sc.clientHeight);
+  const TARGET = 16;
+  const cell = Math.max(8, Math.min(64, Math.floor(Math.min((H - 2) / ROWS, W / TARGET))));
+  const cols = Math.max(road.columns.length + 1, Math.ceil(W / cell));
+  const grid = $('bigroad2');
+  grid.innerHTML = '';
+  grid.style.gridAutoRows = cell + 'px';
+  grid.style.gridAutoColumns = cell + 'px';
+  grid.style.fontSize = cell + 'px';
+  const frag = document.createDocumentFragment();
+  for (let c = 0; c < cols; c += 1) {
+    for (let r = 0; r < ROWS; r += 1) frag.appendChild(cellEl(r, c, bigInner(cellAt(road, r, c))));
+  }
+  grid.appendChild(frag);
+  $('big2-meta').textContent = road.columns.length ? road.columns.length + ' col' : '';
+  return { cell, content: road.columns.length };
+}
+
+function renderTrend(hands, road) {
+  const lay = layoutTrend(road);
+  const sum = drawNetChart($('net-canvas'), hands);
+  const meta = $('net-meta');
+  if (sum) {
+    meta.textContent = netLabel(sum.net);
+    meta.classList.toggle('neg', sum.net < 0);
+    meta.classList.toggle('pos', sum.net > 0);
+  }
+  return lay;
+}
+
+/* ---------------- page switching ----------------
+   Page 0 is the scoreboard, page 1 is big road + running total. Page 1 sits to
+   the left of page 0, so dragging the scoreboard right reveals it. */
+
+const pages = { idx: 0 };
+
+function setPage(i, animate) {
+  pages.idx = i === 1 ? 1 : 0;
+  const track = $('pages');
+  if (animate === false) track.classList.add('no-anim');
+  track.classList.toggle('at-trend', pages.idx === 1);
+  if (animate === false) {
+    void track.offsetWidth;
+    track.classList.remove('no-anim');
+  }
+  const btn = $('btn-pages');
+  if (btn) {
+    // the label always names the page the button takes you to
+    btn.textContent = pages.idx === 1 ? 'Board' : 'Chart';
+    btn.setAttribute('aria-label',
+      pages.idx === 1 ? 'Back to the scoreboard' : 'Show the running total chart');
+  }
+  if (pages.idx === 1) {
+    requestAnimationFrame(() => {
+      const road = Roads.buildRoad(activeShoe().hands);
+      const lay = layoutTrend(road);
+      drawNetChart($('net-canvas'), activeShoe().hands);
+      scrollToEnd('big2-scroll', lay.cell, lay.content);
+    });
+  }
+}
+
+function bindPages() {
+  const btn = $('btn-pages');
+  if (btn) btn.addEventListener('click', () => setPage(pages.idx === 1 ? 0 : 1, true));
+
+  const board = $('board');
+  let down = null;
+
+  board.addEventListener('pointerdown', (ev) => {
+    down = null;
+    if (zoom.open || ev.button > 0) return;
+    down = { x: ev.clientX, y: ev.clientY, target: ev.target };
+  }, true);
+
+  board.addEventListener('pointerup', (ev) => {
+    if (!down) return;
+    const d = down;
+    down = null;
+    const dx = ev.clientX - d.x;
+    const dy = ev.clientY - d.y;
+    const adx = Math.abs(dx);
+    const ady = Math.abs(dy);
+    if (adx < 56 || adx < ady * 1.2) return;
+
+    // A horizontal drag a road can still absorb belongs to that road; the page
+    // only moves once the grid has nothing left to scroll that way.
+    const scroller = d.target.closest && d.target.closest('.scrollx');
+    if (scroller) {
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      if (max > 1) {
+        const atStart = scroller.scrollLeft <= 1;
+        const atEnd = scroller.scrollLeft >= max - 1;
+        if (dx > 0 && !atStart) return;
+        if (dx < 0 && !atEnd) return;
+      }
+    }
+
+    setPage(dx > 0 ? 1 : 0, true);
+  }, true);
+
+  board.addEventListener('pointercancel', () => { down = null; });
+}
+
 /* ---------------- enlarged card (zoom) ----------------
    Tapping any board card opens it full-screen, sized so the whole chart is
    visible at once: the cell size is solved from the content's own column and
@@ -399,6 +663,7 @@ const ZOOM_CARDS = [
   { key: 'bead', title: 'Bead Plate' },
   { key: 'pred', title: 'Predictor' },
   { key: 'big', title: 'Big Road' },
+  { key: 'net', title: 'Running Total' },
   { key: 'beb', title: 'Big Eye Boy' },
   { key: 'small', title: 'Small Road' },
   { key: 'cock', title: 'Cockroach Pig' }
@@ -408,6 +673,8 @@ const PANEL_KEYS = {
   'p-bead': 'bead',
   'p-pred': 'pred',
   'p-big': 'big',
+  'p-big2': 'big',
+  'p-net': 'net',
   'p-beb': 'beb',
   'p-small': 'small',
   'p-cock': 'cock'
@@ -558,6 +825,17 @@ function renderZoom() {
     body.appendChild(zoomGrid('big', cols, ROWS, cell, (r, c) =>
       cellEl(r, c, bigInner(cellAt(road, r, c)))));
     fillZoomHead(road.columns.length + ' columns · ' + hands.length + ' hands');
+  } else if (card.key === 'net') {
+    const wrap = document.createElement('div');
+    wrap.className = 'znet';
+    const cv = document.createElement('canvas');
+    cv.setAttribute('aria-label', 'Running total by hand');
+    wrap.appendChild(cv);
+    body.appendChild(wrap);
+    const sum = drawNetChart(cv, hands);
+    fillZoomHead(hands.length
+      ? hands.length + ' hands · now ' + netLabel(sum.net)
+      : 'no hands yet');
   } else {
     const depth = card.key === 'beb' ? 1 : card.key === 'small' ? 2 : 3;
     const laid = Roads.layoutMarks(Roads.derivedMarks(road, depth));
@@ -1490,7 +1768,7 @@ function closeSheets() { $('menu').hidden = true; $('history').hidden = true; }
 function updateMenuLabels() {
   $('m-sound-state').textContent = state.settings.sound ? 'On' : 'Off';
   $('m-haptics-state').textContent = state.settings.haptics ? 'On' : 'Off';
-  $('m-build').textContent = APP_BUILD;
+  $('m-build').textContent = APP_BUILD + (window.__NATIVE__ ? ' · app' : ' · browser');
   const archived = state.shoes.filter((s) => s.id !== state.activeId && s.hands.length);
   $('m-history-meta').textContent = archived.length
     ? archived.length + ' archived shoe' + (archived.length === 1 ? '' : 's')
@@ -1558,6 +1836,7 @@ function renderHistory() {
 function bind() {
   bindScan();
   bindZoom();
+  bindPages();
   $('btn-add').addEventListener('click', openEntry);
   $('btn-undo').addEventListener('click', undo);
   $('btn-menu').addEventListener('click', openMenu);
@@ -1631,6 +1910,14 @@ function bind() {
       return;
     }
 
+    // arrow keys page between the scoreboard and the chart when nothing else
+    // owns the keyboard (the enlarged card already handled them above)
+    if (!entryOpen && $('scan').hidden && (key === 'arrowright' || key === 'arrowleft')) {
+      ev.preventDefault();
+      setPage(key === 'arrowright' ? 1 : 0, true);
+      return;
+    }
+
     if (!entryOpen) {
       if (key === 'enter' || key === ' ') { ev.preventDefault(); openEntry(); }
       if ((ev.ctrlKey || ev.metaKey) && key === 'z') { ev.preventDefault(); undo(); }
@@ -1669,10 +1956,15 @@ function boot() {
   buildPads();
   bind();
   render();
+  setPage(0, false);
   // fonts / safe-area insets can shift the panels a pixel on first paint
   requestAnimationFrame(() => render());
 
-  if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+  // The offline worker is for the browser and the iOS PWA only. Inside the
+  // native shell it would serve the previous app shell out of its cache after
+  // an APK update, which is exactly the "installed fine but still the old
+  // version" bug (index.html clears any leftover copy before boot).
+  if (!window.__NATIVE__ && 'serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('sw.js').catch(() => { /* file:// or unsupported */ });
     });

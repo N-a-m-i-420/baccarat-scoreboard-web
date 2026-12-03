@@ -46,14 +46,43 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
-/* ---------- board grid ---------- */
+/* ---------- paging viewport ----------
+   Two pages live side by side on one 200%-wide track. Page 2 (big road above,
+   running-total chart below) sits to the LEFT of the scoreboard, so dragging the
+   scoreboard to the right slides it in. The track is transform-driven rather
+   than scrolled so a page switch never fights a road's own horizontal scroll. */
+#board {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+#pages {
+  display: flex;
+  width: 200%;
+  height: 100%;
+  will-change: transform;
+  transform: translateX(-50%);
+  transition: transform .24s cubic-bezier(.22, .61, .36, 1);
+}
+#pages.no-anim { transition: none; }
+#pages.at-trend { transform: translateX(0); }
+
+.page {
+  flex: 0 0 50%;
+  width: 50%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- scoreboard grid ---------- */
 /* left rail: bead plate on top, predictor underneath (the bead plate is
    shortened to make room for it); big road fills the whole right side; the
    three derived roads run along the bottom. Row 1 and the bead plate height are
    set from JS (layoutBoard) so neither panel ends up with dead beige space. */
-#board {
-  flex: 1 1 auto;
-  min-height: 0;
+#page-board {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 3.2fr);
   grid-template-rows: minmax(0, 1.6fr) minmax(0, 1fr);
@@ -62,7 +91,28 @@ body {
     "der  der";
   gap: 6px;
   padding: 6px 6px 0;
-  margin-block: auto; /* keep the board centred when max-height clamps it */
+}
+
+/* page 2: big road on the top half, the running-total chart underneath */
+#page-trend {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  padding: 6px 6px 0;
+}
+
+#p-big2 { min-height: 0; }
+#p-net { min-height: 0; }
+
+.net-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 3px 6px 5px;
+}
+#net-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 #rail {
@@ -82,9 +132,14 @@ body {
    capped in height — a 6-row scoreboard does not need 820 logical pixels, and
    letting it stretch is what used to leave postage-stamp grids. */
 @media (min-width: 900px) and (orientation: landscape) {
-  #board {
+  #page-board {
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 3.4fr);
     max-height: 660px;
+    margin-block: auto; /* keep the board centred when max-height clamps it */
+  }
+  #page-trend {
+    max-height: 660px;
+    margin-block: auto;
   }
 }
 #derived {
@@ -136,6 +191,12 @@ body {
   color: var(--ink-soft);
   font-weight: 700;
 }
+.head-meta.neg { color: var(--p); }
+.head-meta.pos { color: var(--b); }
+
+/* enlarged running-total chart: fill the zoom body */
+.znet { width: 100%; height: 100%; min-height: 0; }
+.znet canvas { display: block; width: 100%; height: 100%; }
 
 .panel-mini .panel-head { padding: 1px 6px; }
 
@@ -182,14 +243,17 @@ body {
 #bead .mk.t { background: var(--t); }
 
 /* big road: hollow */
-#bigroad .gc .mk {
+#bigroad .gc .mk,
+#bigroad2 .gc .mk {
   width: 76%;
   height: 76%;
   background: transparent;
   border: max(1.6px, .28vh) solid currentColor;
 }
-#bigroad .mk.b { color: var(--b); }
-#bigroad .mk.p { color: var(--p); }
+#bigroad .mk.b,
+#bigroad2 .mk.b { color: var(--b); }
+#bigroad .mk.p,
+#bigroad2 .mk.p { color: var(--p); }
 
 /* derived roads */
 #beb .gc .mk { width: 62%; height: 62%; border: max(1.3px, .22vh) solid currentColor; background: transparent; }
@@ -226,6 +290,17 @@ body {
 #bigroad .gc .cval {
   position: absolute;
   font-size: max(7px, calc(var(--cell) * .38));
+  line-height: 1;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #46321c;
+  opacity: .85;
+  pointer-events: none;
+}
+/* page two's road sizes its own cells, so the digit scales from the grid font */
+#bigroad2 .gc .cval {
+  position: absolute;
+  font-size: max(7px, 38%);
   line-height: 1;
   font-weight: 800;
   font-variant-numeric: tabular-nums;

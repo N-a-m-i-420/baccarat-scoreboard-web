@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>Baccarat Scoreboard</title>
-<meta name="description" content="Private offline baccarat scoreboard: bead plate, big road and the three derived roads." />
+<meta name="description" content="Private offline baccarat scoreboard: bead plate, big road, the three derived roads and a running-total chart." />
 <meta name="theme-color" content="#0d3524" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -15,6 +15,44 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
 <link rel="icon" href="icons/icon-192.png" sizes="192x192" />
 <link rel="stylesheet" href="styles.css" />
+<script>
+/* Native shell guard.
+   Inside the APK the app is served from https://localhost, a secure origin, so
+   the offline service worker registered there as well. Its fetch handler is
+   cache-first, which meant that after a new APK was installed the WebView kept
+   serving the PREVIOUS app shell out of the cache: the install reported success,
+   the app still looked and reported the old build, and only clearing app data
+   (an uninstall) fixed it. The worker is only wanted for the browser/iOS PWA,
+   so on native we never register it and purge any copy an older build left. */
+(function () {
+  var cap = window.Capacitor;
+  var native = !!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform());
+  if (!native && location.protocol === 'capacitor:') native = true;
+  if (!native && location.protocol === 'https:' && location.hostname === 'localhost') native = true;
+  window.__NATIVE__ = native;
+  if (!native || !navigator.serviceWorker) return;
+  try {
+    navigator.serviceWorker.getRegistrations().then(function (regs) {
+      regs.forEach(function (r) { r.unregister(); });
+      if (window.caches && caches.keys) {
+        caches.keys().then(function (keys) {
+          keys.forEach(function (k) { caches.delete(k); });
+        });
+      }
+      // the document in hand is still the stale copy: reload once, guarded so a
+      // stubborn worker can never put us in a loop
+      if (regs.length) {
+        try {
+          if (!sessionStorage.getItem('sw-purged')) {
+            sessionStorage.setItem('sw-purged', '1');
+            location.reload();
+          }
+        } catch (e) {}
+      }
+    });
+  } catch (e) {}
+})();
+</script>
 </head>
 <body>
 
@@ -27,54 +65,80 @@
 </div>
 
 <main id="board">
-  <div id="rail">
-    <section class="panel" id="p-bead">
-      <header class="panel-head"><h2>Bead Plate</h2><span class="head-meta" id="bead-meta">0</span></header>
-      <div class="scrollx" id="bead-scroll">
-        <div class="grid" id="bead"></div>
-      </div>
-    </section>
+  <div id="pages">
 
-    <section class="panel" id="p-pred">
-      <header class="panel-head"><h2>Predictor</h2><span class="head-meta" id="pred-meta"></span></header>
-      <div class="pred-body">
-        <span class="pred-col-h b">Banker</span>
-        <span class="pred-col-h p">Player</span>
+    <!-- Page 2: big road on the top half, running-total chart underneath. It
+         sits to the LEFT of the board page, so dragging the board to the right
+         slides this page into view. -->
+    <div class="page" id="page-trend">
+      <section class="panel" id="p-big2">
+        <header class="panel-head"><h2>Big Road</h2><span class="head-meta" id="big2-meta">0</span></header>
+        <div class="scrollx" id="big2-scroll">
+          <div class="grid" id="bigroad2"></div>
+        </div>
+      </section>
 
-        <span class="pred-cell" id="pred-beb-b"><i class="psym none"></i></span>
-        <span class="pred-cell" id="pred-beb-p"><i class="psym none"></i></span>
-
-        <span class="pred-cell" id="pred-small-b"><i class="psym none"></i></span>
-        <span class="pred-cell" id="pred-small-p"><i class="psym none"></i></span>
-
-        <span class="pred-cell" id="pred-cock-b"><i class="psym none"></i></span>
-        <span class="pred-cell" id="pred-cock-p"><i class="psym none"></i></span>
-
-        <span class="pred-foot dim" id="pred-foot">Needs more columns</span>
-      </div>
-    </section>
-  </div>
-
-  <section class="panel" id="p-big">
-    <header class="panel-head"><h2>Big Road</h2><span class="head-meta" id="big-meta">0</span></header>
-    <div class="scrollx" id="big-scroll">
-      <div class="grid" id="bigroad"></div>
+      <section class="panel" id="p-net">
+        <header class="panel-head"><h2>Running Total</h2><span class="head-meta" id="net-meta"></span></header>
+        <div class="net-body" id="net-body">
+          <canvas id="net-canvas" aria-label="Running total by hand: Banker up one, Player down one, Tie flat"></canvas>
+        </div>
+      </section>
     </div>
-  </section>
 
-  <div id="derived">
-    <section class="panel panel-mini" id="p-beb">
-      <header class="panel-head"><h2>Big Eye Boy</h2></header>
-      <div class="scrollx" id="beb-scroll"><div class="grid" id="beb"></div></div>
-    </section>
-    <section class="panel panel-mini" id="p-small">
-      <header class="panel-head"><h2>Small Road</h2></header>
-      <div class="scrollx" id="small-scroll"><div class="grid" id="smallroad"></div></div>
-    </section>
-    <section class="panel panel-mini" id="p-cock">
-      <header class="panel-head"><h2>Cockroach Pig</h2></header>
-      <div class="scrollx" id="cock-scroll"><div class="grid" id="cockroad"></div></div>
-    </section>
+    <!-- Page 1: the scoreboard -->
+    <div class="page" id="page-board">
+      <div id="rail">
+        <section class="panel" id="p-bead">
+          <header class="panel-head"><h2>Bead Plate</h2><span class="head-meta" id="bead-meta">0</span></header>
+          <div class="scrollx" id="bead-scroll">
+            <div class="grid" id="bead"></div>
+          </div>
+        </section>
+
+        <section class="panel" id="p-pred">
+          <header class="panel-head"><h2>Predictor</h2><span class="head-meta" id="pred-meta"></span></header>
+          <div class="pred-body">
+            <span class="pred-col-h b">Banker</span>
+            <span class="pred-col-h p">Player</span>
+
+            <span class="pred-cell" id="pred-beb-b"><i class="psym none"></i></span>
+            <span class="pred-cell" id="pred-beb-p"><i class="psym none"></i></span>
+
+            <span class="pred-cell" id="pred-small-b"><i class="psym none"></i></span>
+            <span class="pred-cell" id="pred-small-p"><i class="psym none"></i></span>
+
+            <span class="pred-cell" id="pred-cock-b"><i class="psym none"></i></span>
+            <span class="pred-cell" id="pred-cock-p"><i class="psym none"></i></span>
+
+            <span class="pred-foot dim" id="pred-foot">Needs more columns</span>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" id="p-big">
+        <header class="panel-head"><h2>Big Road</h2><span class="head-meta" id="big-meta">0</span></header>
+        <div class="scrollx" id="big-scroll">
+          <div class="grid" id="bigroad"></div>
+        </div>
+      </section>
+
+      <div id="derived">
+        <section class="panel panel-mini" id="p-beb">
+          <header class="panel-head"><h2>Big Eye Boy</h2></header>
+          <div class="scrollx" id="beb-scroll"><div class="grid" id="beb"></div></div>
+        </section>
+        <section class="panel panel-mini" id="p-small">
+          <header class="panel-head"><h2>Small Road</h2></header>
+          <div class="scrollx" id="small-scroll"><div class="grid" id="smallroad"></div></div>
+        </section>
+        <section class="panel panel-mini" id="p-cock">
+          <header class="panel-head"><h2>Cockroach Pig</h2></header>
+          <div class="scrollx" id="cock-scroll"><div class="grid" id="cockroad"></div></div>
+        </section>
+      </div>
+    </div>
+
   </div>
 </main>
 
@@ -92,6 +156,7 @@
     <button id="btn-add" class="btn primary" type="button">
       <span class="plus">+</span><span>Add Hand</span>
     </button>
+    <button id="btn-pages" class="btn" type="button" aria-label="Show the running total chart">Chart</button>
     <button id="btn-photo" class="btn" type="button" aria-label="Import from photo">Photo</button>
     <button id="btn-undo" class="btn" type="button">Undo</button>
     <button id="btn-menu" class="btn icon" type="button" aria-label="Menu">&hellip;</button>
