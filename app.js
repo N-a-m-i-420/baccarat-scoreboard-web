@@ -14,7 +14,20 @@ const HAND_NAMES = { B: 'Banker', P: 'Player', T: 'Tie' };
 // Shown in the menu; never used for logic.
 const APP_BUILD = 'dev';
 
-const DEFAULT_SETTINGS = { sound: true, haptics: true };
+const DEFAULT_SETTINGS = {
+  sound: true,
+  haptics: true,
+  // multi table: up to three shoes side by side, one scoreboard tab each.
+  // tableSlots[i] is the shoe id shown on table i (null = empty slot);
+  // viewTable is the tab the scoreboard is currently showing.
+  multiTable: false,
+  tableSlots: [null, null, null],
+  viewTable: 0,
+  // invert: swap the Banker/Player colours everywhere (red for player, blue for
+  // banker), for owners who read the table the other way round
+  invert: false
+};
+const TABLE_COUNT = 3;
 
 let state = loadState();
 const ui = {
@@ -37,6 +50,14 @@ function loadState() {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.shoes)) return defaultState();
     parsed.settings = Object.assign({}, DEFAULT_SETTINGS, parsed.settings || {});
+    const st = parsed.settings;
+    if (!Array.isArray(st.tableSlots)) st.tableSlots = [null, null, null];
+    while (st.tableSlots.length < TABLE_COUNT) st.tableSlots.push(null);
+    // slots can only point at shoes that still exist
+    const ids = parsed.shoes.map((s) => s.id);
+    st.tableSlots = st.tableSlots.slice(0, TABLE_COUNT).map((id) => (ids.indexOf(id) >= 0 ? id : null));
+    st.multiTable = !!st.multiTable;
+    st.viewTable = Math.min(TABLE_COUNT - 1, Math.max(0, Number(st.viewTable) || 0));
     return parsed;
   } catch (err) {
     return defaultState();
@@ -51,7 +72,69 @@ function saveState() {
 
 function makeShoe() {
   const id = 'shoe-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
-  return { id, startedAt: Date.now(), hands: [] };
+  return { id, startedAt: Date.now(), hands: [], beads: 0 };
+}
+
+/**
+ * Bead plate slots. hands[] is the hand order the roads read; `beads` is how
+ * many plate slots the shoe has claimed. An edited-out hand leaves a hole
+ * (null at that index) instead of collapsing the plate, so the next hand fills
+ * the gap when it is tapped.
+ */
+function beadsOf(shoe) {
+  if (!shoe) return 0;
+  const n = shoe.beads;
+  if (typeof n === 'number' && n >= 0) return Math.max(n, shoe.hands.length);
+  shoe.beads = shoe.hands.length;
+  return shoe.beads;
+}
+
+function beadAt(hands, i) {
+  return hands[i] || null;      // holes read as empty plate cells
+}
+
+/**
+ * Can slot i be tapped? Yes for every slot the plate is drawing — filled or
+ * blank — and for the single slot just past the last bead, which is where the
+ * next hand goes. Offsets beyond that would silently write at the end instead.
+ */
+function slotInUse(shoe, i) {
+  if (!shoe || i < 0) return false;
+  return i <= beadsOf(shoe);
+}
+
+/** Empty the plate slot at i, leaving the hole in place. */
+function clearBeadAt(shoe, i) {
+  if (!shoe || !shoe.hands[i]) return false;
+  shoe.hands[i] = null;
+  while (shoe.hands.length && !shoe.hands[shoe.hands.length - 1]) shoe.hands.pop();
+  beadsOf(shoe);
+  // the plate keeps its size: the deleted bead's slot stays blank and tappable
+  shoe.beads = Math.max(shoe.beads, shoe.hands.length, (i | 0) + 1);
+  return true;
+}
+
+/** Write a hand into plate slot i, growing the plate to reach it. */
+function setBeadAt(shoe, i, hand) {
+  const n = beadsOf(shoe);
+  const at = Math.max(0, Math.min(n, i | 0));
+  while (shoe.hands.length < at) shoe.hands.push(null);   // holes, never sparse
+  shoe.hands[at] = hand;                                   // fills a hole or appends
+  if (shoe.hands.length === at) shoe.hands.push(hand);
+  let last = -1;
+  for (let k = shoe.hands.length - 1; k >= 0; k -= 1) { if (shoe.hands[k]) { last = k; break; } }
+  shoe.beads = Math.max(shoe.beads, at + 1, last + 1);
+  return at;
+}
+
+/** The next plate slot a new hand belongs in: the last hole, else the end. */
+function nextBeadIndex(shoe) {
+  return beadsOf(shoe);
+}
+
+/** Hands in plate order, holes dropped — what the roads and stats read. */
+function liveHands(shoe) {
+  return shoe ? shoe.hands.filter(Boolean) : [];
 }
 
 function activeShoe() {
@@ -63,6 +146,231 @@ function activeShoe() {
     saveState();
   }
   return shoe;
+}
+
+/* ---------------- multi table ----------------
+   With multi table on, the scoreboard is a row of up to three tables. The tab
+   the owner is looking at is the "active" shoe, so every existing action
+   (Add Hand, Undo, Photo import, the stats bar) keeps working unchanged. A
+   slot is only ever a pointer at a shoe id inside state.shoes. */
+
+function slots() {
+  if (!Array.isArray(state.settings.tableSlots)) state.settings.tableSlots = [null, null, null];
+  while (state.settings.tableSlots.length < TABLE_COUNT) state.settings.tableSlots.push(null);
+  return state.settings.tableSlots;
+}
+
+function slotShoe(i) {
+  const id = slots()[i];
+  return id ? state.shoes.find((s) => s.id === id) || null : null;
+}
+
+function slotOfShoe(id) {
+  return slots().indexOf(id);
+}
+
+function detailOf(shoe) {
+  return (shoe && shoe.detail) || {};
+}
+
+function tableLabel(i) {
+  const shoe = slotShoe(i);
+  const d = detailOf(shoe);
+  if (d.name) return d.name;
+  const at = shoe ? slotOfShoe(shoe.id) : -1;
+  return 'Table ' + (at >= 0 ? at + 1 : i + 1);
+}
+
+/**
+ * The bottom-bar table button always names the table you would get by tapping
+ * it, not the one you are looking at: with three tables that is the next one
+ * round, and the tooltip says which one is on screen now.
+ */
+function nextTableIndex() {
+  return (viewIndex() + 1) % maxTables();
+}
+
+/** The tab the scoreboard shows. Falls back to a filled slot, then the shoe. */
+function viewIndex() {
+  const v = state.settings.viewTable | 0;
+  return Math.min(TABLE_COUNT - 1, Math.max(0, v));
+}
+
+/** The shoe shown on tab i (empty slots show the active shoe's blank board). */
+function viewShoeAt(i) {
+  if (!state.settings.multiTable) return activeShoe();
+  return slotShoe(i) || { id: null, hands: [] };
+}
+
+/** Which shoe every read applies to. Pure — it never mints a game. */
+function viewShoe() {
+  if (state.settings.multiTable) {
+    return slotShoe(viewIndex()) || { id: null, hands: [] };
+  }
+  return activeShoe();
+}
+
+/**
+ * The shoe a write lands on. Viewing an empty table mints its game here and
+ * only here, so a hand entered while looking at table 2 can never fall into
+ * table 1's shoe — but merely paging past an empty table leaves it empty.
+ */
+function entryShoe() {
+  if (state.settings.multiTable) {
+    ensureSlot(viewIndex());
+    const shoe = slotShoe(viewIndex());
+    if (shoe) return shoe;
+  }
+  return activeShoe();
+}
+
+function maxTables() {
+  return state.settings.multiTable ? TABLE_COUNT : 1;
+}
+
+/** Sync the tab pointer with the active shoe after any view change. */
+function syncActive() {
+  if (state.settings.multiTable) {
+    const shoe = slotShoe(viewIndex());
+    if (shoe) state.activeId = shoe.id;
+  }
+}
+
+function setViewTable(i) {
+  state.settings.viewTable = Math.min(maxTables() - 1, Math.max(0, i | 0));
+  syncActive();
+  saveState();
+  render();
+}
+
+/** Create a shoe for a slot that has none, so a table tab is never dead. */
+function ensureSlot(i) {
+  if (!state.settings.multiTable) return;
+  if (slotShoe(i)) return;
+  const shoe = makeShoe();
+  state.shoes.unshift(shoe);
+  slots()[i] = shoe.id;
+  state.activeId = shoe.id;
+  saveState();
+}
+
+/** Put a shoe on table `i`. A shoe can only sit on one table at a time. */
+function assignSlot(i, id) {
+  const list = slots();
+  const at = list.indexOf(id);
+  // tables 1..3 each hold one game: whatever sat on table i moves to the
+  // vacated table so no game is ever dropped by a swap
+  const from = list[i];
+  if (at >= 0 && at !== i) list[at] = from;
+  list[i] = id;
+  state.settings.viewTable = i;
+  state.activeId = id;
+  saveState();
+  render();
+}
+
+function setMultiTable(on) {
+  state.settings.multiTable = !!on;
+  if (!on) {
+    state.settings.viewTable = 0;
+    syncActive();
+  } else {
+    // the table that is open right now keeps its shoe
+    const current = state.shoes.find((s) => s.id === state.activeId);
+    if (current && !slotShoe(0) && !slotShoe(1) && !slotShoe(2)) slots()[0] = current.id;
+    ensureSlot(viewIndex());
+    syncActive();
+  }
+  saveState();
+  renderMenuSlots();
+  render();
+}
+
+/* ---------------- table details sheet ---------------- */
+const DETAIL_FIELDS = ['name', 'loc', 'min', 'max', 'win', 'loss'];
+
+const details = { slot: -1 };
+
+function fillDetails(i) {
+  const list = slots();
+  if (!list[i]) {
+    // an empty table still gets a game so its details have somewhere to live
+    const shoe = makeShoe();
+    state.shoes.unshift(shoe);
+    list[i] = shoe.id;
+    saveState();
+  }
+  details.slot = i;
+  const d = detailOf(slotShoe(i));
+  $('d-slot').textContent = String(i + 1);
+  $('d-name').value = d.name || '';
+  $('d-loc').value = d.loc || '';
+  ['min', 'max', 'win', 'loss'].forEach((k) => {
+    $('d-' + k).value = (d[k] === 0 || d[k]) ? String(d[k]) : '';
+  });
+}
+
+/**
+ * Details sheet for a history row. The row's shoe goes onto its own table if it
+ * has one, otherwise onto the first free table (swapping whatever was there).
+ */
+function openDetailsForShoe(id) {
+  const list = slots();
+  let at = list.indexOf(id);
+  if (at < 0) {
+    at = list.indexOf(null);
+    if (at < 0) { flash('All three tables are in use'); return; }
+    list[at] = id;
+    saveState();
+  }
+  fillDetails(at);
+  $('details').hidden = false;
+}
+
+function openDetails(i) {
+  fillDetails(i);
+  $('details').hidden = false;
+}
+
+function closeDetails() { $('details').hidden = true; }
+
+function readDetails() {
+  const out = {};
+  const name = $('d-name').value.trim().slice(0, 24);
+  const loc = $('d-loc').value.trim().slice(0, 32);
+  if (name) out.name = name;
+  if (loc) out.loc = loc;
+  ['min', 'max', 'win', 'loss'].forEach((k) => {
+    const raw = $('d-' + k).value.trim();
+    const n = Number(raw);
+    if (raw !== '' && isFinite(n)) out[k] = n;
+  });
+  return out;
+}
+
+function saveDetails() {
+  const shoe = slotShoe(details.slot);
+  if (!shoe) return;
+  const d = readDetails();
+  shoe.detail = Object.keys(d).length ? d : null;
+  if (!shoe.detail) delete shoe.detail;
+  saveState();
+  closeDetails();
+  renderHistory();
+  renderMenuSlots();
+  render();
+  flash('Table ' + (details.slot + 1) + ' saved');
+}
+
+function clearDetails() {
+  const shoe = slotShoe(details.slot);
+  if (!shoe) return;
+  delete shoe.detail;
+  saveState();
+  fillDetails(details.slot);
+  renderHistory();
+  renderMenuSlots();
+  render();
 }
 
 /* ---------------- roads ---------------- */
@@ -141,26 +449,61 @@ function derivedInner(entry) {
  * live DOM so no panel ends up with dead beige space and the big road always
  * shows ~20 columns instead of scrolling straight away.
  */
+/* ---------------- table views ----------------
+   With multi table on, one scoreboard is swapped between up to three tables;
+   the DOM ids gain a `-b2` / `-b3` suffix so a table's panels can be addressed
+   in a test without rebuilding the markup. Table 1 is the original board. */
+
+const TAB = ['b', 'b2', 'b3'];
+const SUFFIX = ['', '-b2', '-b3'];
+
+const TD = {
+  big: { grid: 'bigroad', scroll: 'big-scroll' },
+  bead: { grid: 'bead', scroll: 'bead-scroll' },
+  beb: { grid: 'beb', scroll: 'beb-scroll' },
+  small: { grid: 'smallroad', scroll: 'small-scroll' },
+  cock: { grid: 'cockroad', scroll: 'cock-scroll' },
+  big2: { grid: 'bigroad2', scroll: 'big2-scroll' }
+};
+
+/** DOM id of a panel or scroll box, for the scoreboard of table t.
+    There is one scoreboard in the DOM, so an unknown suffix falls back to it. */
+function tid(id, t) {
+  const suffixed = id + (SUFFIX[t] || '');
+  return $(suffixed) ? suffixed : id;
+}
+
+/** Page element: the whole table (`kind` = 'page-board') or one of its panels. */
+function viewEl(kind, t) {
+  return $(tid(kind, t));
+}
+
 const MIN_BIG_CELL = 22;
 const MAX_BIG_CELL = 72;
 const TARGET_BIG_COLS = 20;
 const MIN_PRED_H = 66;   // the predictor needs room for 3 mark rows + headers
 
-function headHeight(sel) {
-  const el = document.querySelector(sel + ' .panel-head');
-  return el ? Math.round(el.getBoundingClientRect().height) : 17;
+function headHeight(id) {
+  const panel = $(id);
+  const head = panel ? panel.querySelector('.panel-head') : null;
+  return head ? Math.round(head.getBoundingClientRect().height) : 17;
 }
 
-function layoutBoard(hands, road, lays) {
-  const board = $('page-board');
+function layoutBoard(hands, road, lays, t, beads) {
+  const tab = t | 0;
+  const board = viewEl('page-board', tab);
+  if (!board) return null;
   const GAP = 6;
   const H = Math.max(120, board.clientHeight - 6);       // padding-top only
-  const bigW = Math.max(80, $('big-scroll').clientWidth);
-  const beadW = Math.max(40, $('bead-scroll').clientWidth);
-  const derW = Math.max(60, $('beb-scroll').clientWidth);
-  const hBig = headHeight('#p-big');
-  const hDer = headHeight('#p-beb');
-  const hBead = headHeight('#p-bead');
+  const scBig = $(tid('big-scroll', tab));
+  const scBead = $(tid('bead-scroll', tab));
+  const scBeb = $(tid('beb-scroll', tab));
+  const bigW = Math.max(80, scBig ? scBig.clientWidth : 0);
+  const beadW = Math.max(40, scBead ? scBead.clientWidth : 0);
+  const derW = Math.max(60, scBeb ? scBeb.clientWidth : 0);
+  const hBig = headHeight(tid('p-big', tab));
+  const hDer = headHeight(tid('p-beb', tab));
+  const hBead = headHeight(tid('p-bead', tab));
 
   // big road: ~TARGET_BIG_COLS columns across, but never so tall that the
   // derived row is squeezed out
@@ -177,7 +520,8 @@ function layoutBoard(hands, road, lays) {
 
   // bead plate: 6 rows, as many columns as the shoe needs, never taller than the
   // rail minus a usable predictor
-  const beadNeeded = Math.max(1, Math.ceil(hands.length / ROWS));
+  const beadSlots = Math.max(beads || 0, hands.length);
+  const beadNeeded = Math.max(1, Math.ceil(beadSlots / ROWS));
   const beadCell = Math.max(6, Math.min(
     Math.floor((bigH - GAP - hBead - MIN_PRED_H) / 6),
     Math.floor(beadW / beadNeeded),
@@ -187,15 +531,18 @@ function layoutBoard(hands, road, lays) {
 
   const beadH = hBead + beadCell * 6 + 2;
   board.style.gridTemplateRows = bigH + 'px minmax(0, 1fr)';
-  $('p-bead').style.height = beadH + 'px';
+  const pBead = $(tid('p-bead', tab));
+  if (pBead) pBead.style.height = beadH + 'px';
 
   // predictor marks scale to the row height that is actually left over, so they
   // never spill out of their chips on a short screen
   const predH = Math.max(46, bigH - GAP - beadH);
-  const predInner = Math.max(28, predH - headHeight('#p-pred') - 5);
+  const predInner = Math.max(28, predH - headHeight(tid('p-pred', tab)) - 5);
   const rowH = (predInner - 20) / 3;
   const sym = Math.max(7, Math.min(28, Math.floor(rowH * 0.92)));
-  document.documentElement.style.setProperty('--pred-sym', sym + 'px');
+  const root = document.documentElement.style;
+  root.setProperty('--pred-sym', sym + 'px');
+  board.style.setProperty('--pred-sym', sym + 'px');
 
   return {
     bigH,
@@ -205,28 +552,40 @@ function layoutBoard(hands, road, lays) {
   };
 }
 
-function applyCellVars(cells) {
+function applyCellVars(cells, t) {
   const root = document.documentElement.style;
   root.setProperty('--cell', cells.big + 'px');
   root.setProperty('--bead', cells.bead + 'px');
   root.setProperty('--mini', cells.mini + 'px');
+  // a second/third table measures its own big road, so pin its cell there
+  const board = viewEl('page-board', t);
+  if (board) {
+    board.style.setProperty('--cell', cells.big + 'px');
+    board.style.setProperty('--bead', cells.bead + 'px');
+    board.style.setProperty('--mini', cells.mini + 'px');
+  }
 }
 
-function renderBead(hands, fit) {
-  const grid = $('bead');
+function renderBead(hands, fit, t) {
+  const grid = $(tid('bead', t));
+  if (!grid) return;
   grid.innerHTML = '';
   const frag = document.createDocumentFragment();
   for (let c = 0; c < fit.cols; c += 1) {
     for (let r = 0; r < fit.rows; r += 1) {
-      frag.appendChild(cellEl(r, c, beadInner(hands[c * ROWS + r])));
+      const i = c * ROWS + r;
+      const attrs = i >= hands.length ? { class: 'gc' } : null;
+      frag.appendChild(cellEl(r, c, beadInner(beadAt(hands, i)), attrs));
     }
   }
   grid.appendChild(frag);
-  $('bead-meta').textContent = hands.length ? String(hands.length) : '';
+  const meta = $(tid('bead-meta', t));
+  if (meta) meta.textContent = hands.length ? String(hands.length) : '';
 }
 
-function renderBigRoad(road, cols) {
-  const grid = $('bigroad');
+function renderBigRoad(road, cols, t) {
+  const grid = $(tid('bigroad', t));
+  if (!grid) return;
   grid.innerHTML = '';
   const frag = document.createDocumentFragment();
   for (let c = 0; c < cols; c += 1) {
@@ -235,11 +594,13 @@ function renderBigRoad(road, cols) {
     }
   }
   grid.appendChild(frag);
-  $('big-meta').textContent = road.colCount ? road.columns.length + ' col' : '';
+  const meta = $(tid('big-meta', t));
+  if (meta) meta.textContent = road.colCount ? road.columns.length + ' col' : '';
 }
 
-function renderDerived(id, laid, cols) {
-  const grid = $(id);
+function renderDerived(id, laid, cols, t) {
+  const grid = $(tid(id, t));
+  if (!grid) return;
   grid.innerHTML = '';
   const frag = document.createDocumentFragment();
   for (let c = 0; c < cols; c += 1) {
@@ -262,7 +623,7 @@ function predSym(kind, mark) {
   return '<i class="psym ' + kind + ' ' + (mark === 'R' ? 'r' : 'b') + '"></i>';
 }
 
-function renderPredictor(pred) {
+function renderPredictor(pred, t) {
   let bReds = 0;
   let pReds = 0;
   let known = 0;
@@ -270,18 +631,22 @@ function renderPredictor(pred) {
   PRED_ROWS.forEach((row) => {
     const b = pred.B[row];
     const p = pred.P[row];
-    $('pred-' + row + '-b').innerHTML = predSym(row, b);
-    $('pred-' + row + '-p').innerHTML = predSym(row, p);
+    const eb = $(tid('pred-' + row + '-b', t));
+    const ep = $(tid('pred-' + row + '-p', t));
+    if (eb) eb.innerHTML = predSym(row, b);
+    if (ep) ep.innerHTML = predSym(row, p);
     if (b || p) known += 1;
     if (b === 'R') bReds += 1;
     if (p === 'R') pReds += 1;
   });
 
-  const foot = $('pred-foot');
+  const foot = $(tid('pred-foot', t));
+  const meta = $(tid('pred-meta', t));
+  if (!foot) return;
   if (!known) {
     foot.className = 'pred-foot dim';
     foot.textContent = 'Needs more columns';
-    $('pred-meta').textContent = '';
+    if (meta) meta.textContent = '';
     return;
   }
   foot.className = 'pred-foot';
@@ -290,9 +655,10 @@ function renderPredictor(pred) {
     '<span class="sep">&middot;</span>' +
     '<span class="' + (pReds > bReds ? 'lead' : '') + '">P&nbsp;' + pReds + '</span>';
   foot.title = 'Derived roads that would show a repeat: ' + bReds + ' if Banker, ' + pReds + ' if Player';
-  $('pred-meta').textContent = known + '/3';
+  if (meta) meta.textContent = known + '/3';
 }
 
+/** Stats bar and entry overlay always describe the table being viewed. */
 function renderStats(stats) {
   $('st-b').textContent = stats.B;
   $('st-p').textContent = stats.P;
@@ -316,8 +682,9 @@ function scrollToEnd(id, cell, contentCols) {
 }
 
 function render(opts = {}) {
-  const shoe = activeShoe();
-  const hands = shoe.hands;
+  const t = state.settings.multiTable ? viewIndex() : 0;
+  const shoe = viewShoe();
+  const hands = liveHands(shoe);              // plate holes are not hands
   const road = Roads.buildRoad(hands);
   const stats = computeStats(hands);
 
@@ -326,33 +693,36 @@ function render(opts = {}) {
     small: Roads.layoutMarks(Roads.derivedMarks(road, 2)),
     cock: Roads.layoutMarks(Roads.derivedMarks(road, 3))
   };
-  const lay = layoutBoard(hands, road, lays);
+  const lay = layoutBoard(hands, road, lays, t, beadsOf(shoe));
 
-  applyCellVars({ big: lay.big.cell, bead: lay.bead.cell, mini: lay.mini.cell });
+  applyCellVars({ big: lay.big.cell, bead: lay.bead.cell, mini: lay.mini.cell }, t);
 
-  renderBead(hands, lay.bead);
-  renderBigRoad(road, lay.big.cols);
-  renderPredictor(Roads.predictor(road));
-  renderDerived('beb', lays.beb, lay.mini.cols);
-  renderDerived('smallroad', lays.small, lay.mini.cols);
-  renderDerived('cockroad', lays.cock, lay.mini.cols);
+  renderBead(shoe.hands, lay.bead, t);
+  renderBigRoad(road, lay.big.cols, t);
+  renderPredictor(Roads.predictor(road), t);
+  renderDerived('beb', lays.beb, lay.mini.cols, t);
+  renderDerived('smallroad', lays.small, lay.mini.cols, t);
+  renderDerived('cockroad', lays.cock, lay.mini.cols, t);
   renderStats(stats);
   renderEntryState(stats);
+  renderMenuSlots();
   const trendLay = renderTrend(hands, road);
 
-  $('btn-undo').disabled = hands.length === 0;
   $('e-undo').disabled = hands.length === 0;
+  renderTableBtn();
+  renderInvertBtn();
 
   requestAnimationFrame(() => {
-    scrollToEnd('big-scroll', lay.big.cell, road.columns.length);
+    scrollToEnd(tid('big-scroll', t), lay.big.cell, road.columns.length);
     scrollToEnd('big2-scroll', trendLay.cell, trendLay.content);
-    scrollToEnd('beb-scroll', lay.mini.cell, lays.beb.colCount);
-    scrollToEnd('small-scroll', lay.mini.cell, lays.small.colCount);
-    scrollToEnd('cock-scroll', lay.mini.cell, lays.cock.colCount);
+    scrollToEnd(tid('beb-scroll', t), lay.mini.cell, lays.beb.colCount);
+    scrollToEnd(tid('small-scroll', t), lay.mini.cell, lays.small.colCount);
+    scrollToEnd(tid('cock-scroll', t), lay.mini.cell, lays.cock.colCount);
   });
 
   if (opts.flash) {
-    const el = document.querySelector('.pad.pad-' + opts.flash.toLowerCase());
+    const tie = opts.flash.toLowerCase() === 't';
+    const el = tie ? $('e-tie') : document.querySelector('.pad.pad-' + opts.flash.toLowerCase());
     if (el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
   }
 }
@@ -369,14 +739,14 @@ function renderEntryState(stats) {
   $('e-game').textContent = stats.total + 1;
   $('o-b').textContent = stats.B;
   $('o-p').textContent = stats.P;
-  $('o-t').textContent = stats.T;
   $('e-preview').textContent = 'Next hand: ' + previewLabel();
   document.querySelectorAll('.mod').forEach((btn) => {
     btn.setAttribute('aria-pressed', ui.mods[btn.dataset.mod] ? 'true' : 'false');
   });
 
-  const shoe = activeShoe();
-  const last = shoe.hands[shoe.hands.length - 1];
+  const shoe = viewShoe();
+  const live = liveHands(shoe);
+  const last = live[live.length - 1];
   if (!last) {
     $('e-last').textContent = 'Last hand: —';
   } else {
@@ -387,6 +757,69 @@ function renderEntryState(stats) {
     if (last.nat) tags.push('natural');
     $('e-last').textContent = 'Last hand: ' + HAND_NAMES[last.o] + (tags.length ? ' · ' + tags.join(' · ') : '');
   }
+
+  if (!$('entry').hidden) renderEntryPlate(shoe, stats);
+}
+
+/**
+ * The bead plate inside the entry sheet. It sits where the Tie pad used to be,
+ * so the hand being entered can be read against the shoe without closing the
+ * sheet. Cells are measured from the live box, six rows tall like the board's
+ * plate, and it stays pinned to the newest bead. Every bead is tappable: a
+ * filled one opens the hand editor, a blank one (including the hole a delete
+ * left behind) takes the next hand.
+ */
+const entryBead = { sel: -1 };
+
+function renderEntryPlate(shoe, stats) {
+  const grid = $('e-bead');
+  const box = $('e-bead-scroll');
+  if (!grid || !box) return;
+
+  const hands = shoe.hands;          // plate order, holes included
+  const slots = beadsOf(shoe);
+  const rows = ROWS;
+  const needed = Math.max(1, Math.ceil(slots / rows));
+  const w = Math.max(60, box.clientWidth);
+  const h = Math.max(60, box.clientHeight);
+  const cell = Math.max(8, Math.min(Math.floor(h / rows), Math.floor(w / needed)));
+  const cols = Math.max(needed, Math.floor(w / cell));
+
+  grid.style.gridAutoRows = cell + 'px';
+  grid.style.gridAutoColumns = cell + 'px';
+  grid.style.fontSize = cell + 'px';
+  grid.innerHTML = '';
+
+  const frag = document.createDocumentFragment();
+  for (let c = 0; c < cols; c += 1) {
+    for (let r = 0; r < rows; r += 1) {
+      const i = c * rows + r;
+      const hand = hands[i] || null;
+      // every slot inside the plate is live, and so is the one just past its
+      // end: a blank slot — including the hole a delete left — takes a hand
+      const live = hand || i <= slots;
+      let cls = 'gc';
+      if (hand && i === slots - 1) cls += ' newest';
+      else if (!hand && i < slots) cls += ' hole';
+      else if (!hand && i === slots) cls += ' hole next';
+      const el = cellEl(r, c, beadInner(hand), { class: cls, 'data-bead': String(i) });
+      if (live) {
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-label', hand
+          ? 'Hand ' + (i + 1) + ', ' + HAND_NAMES[hand.o] + ', tap to edit'
+          : 'Empty bead ' + (i + 1) + ', tap to add a hand here');
+      }
+      frag.appendChild(el);
+    }
+  }
+  grid.appendChild(frag);
+
+  $('e-bead-count').textContent = String(liveHands(shoe).length);
+  $('e-tie-count').textContent = String(stats ? stats.T : 0);
+
+  // stay on the newest column: the shoe always grows to the right
+  const target = Math.max(0, needed * cell - box.clientWidth + cell);
+  box.scrollLeft = Math.min(box.scrollWidth - box.clientWidth, target);
 }
 
 /* ---------------- running total chart ----------------
@@ -561,7 +994,8 @@ function layoutTrend(road) {
     for (let r = 0; r < ROWS; r += 1) frag.appendChild(cellEl(r, c, bigInner(cellAt(road, r, c))));
   }
   grid.appendChild(frag);
-  $('big2-meta').textContent = road.columns.length ? road.columns.length + ' col' : '';
+  const meta = $('big2-meta');
+  if (meta) meta.textContent = road.columns.length ? road.columns.length + ' col' : '';
   return { cell, content: road.columns.length };
 }
 
@@ -599,13 +1033,20 @@ function setPage(i, animate) {
     btn.setAttribute('aria-label',
       pages.idx === 1 ? 'Back to the scoreboard' : 'Show the running total chart');
   }
+  // page two carries one table only, so the other boards step out of the track
+  const trend = $('page-trend');
+  if (trend) trend.hidden = state.settings.multiTable && pages.idx !== 1;
+
   if (pages.idx === 1) {
     requestAnimationFrame(() => {
-      const road = Roads.buildRoad(activeShoe().hands);
+      const hands = liveHands(viewShoe());
+      const road = Roads.buildRoad(hands);
       const lay = layoutTrend(road);
-      drawNetChart($('net-canvas'), activeShoe().hands);
+      drawNetChart($('net-canvas'), hands);
       scrollToEnd('big2-scroll', lay.cell, lay.content);
     });
+  } else {
+    requestAnimationFrame(render);
   }
 }
 
@@ -681,6 +1122,8 @@ const PANEL_KEYS = {
 };
 
 const zoom = { open: false, idx: 0, edit: -1 };
+// which shoe + plate slot the hand editor is on (set per open, never stale)
+const editor = { shoeId: null, shoe: null };
 
 function zoomCard() {
   return ZOOM_CARDS[zoom.idx] || ZOOM_CARDS[0];
@@ -776,7 +1219,7 @@ function renderZoom() {
   if (!zoom.open) return;
   const card = zoomCard();
   const body = $('z-body');
-  const hands = activeShoe().hands;
+  const hands = liveHands(viewShoe());
   const road = Roads.buildRoad(hands);
   const W = Math.max(80, body.clientWidth || (window.innerWidth - 20));
   const H = Math.max(60, body.clientHeight || (window.innerHeight - 70));
@@ -801,19 +1244,25 @@ function renderZoom() {
     el.style.setProperty('--zpred', Math.max(16, Math.min(W / 7, H / 6)) + 'px');
     body.appendChild(el);
   } else if (card.key === 'bead') {
-    const cols = Math.max(1, Math.ceil(hands.length / ROWS));
+    const cols = Math.max(1, Math.ceil(beadsOf(viewShoe()) / ROWS));
     const cell = fit(cols, ROWS);
+    // the plate is read in slot order with its holes, so a deleted bead keeps
+    // its place and stays tappable
+    const shoe = viewShoe();
+    const slots = beadsOf(shoe);
     body.appendChild(zoomGrid('bead', cols, ROWS, cell, (r, c) => {
       const index = c * ROWS + r;
-      const hand = hands[index];
+      const hand = shoe.hands[index] || null;
       const el = cellEl(r, c, beadInner(hand));
-      if (hand) {
-        el.classList.add('has-hand');
+      if (index < slots || hand) {
         el.dataset.hand = String(index);
         el.setAttribute('role', 'button');
-        el.setAttribute('aria-label',
-          'Hand ' + (index + 1) + ', ' + HAND_NAMES[hand.o] + ', tap to edit');
+        el.setAttribute('aria-label', hand
+          ? 'Hand ' + (index + 1) + ', ' + HAND_NAMES[hand.o] + ', tap to edit'
+          : 'Empty bead ' + (index + 1) + ', tap to add a hand');
       }
+      if (hand) el.classList.add('has-hand');
+      else if (index < slots) el.classList.add('hole');
       return el;
     }));
     fillZoomHead(hands.length
@@ -870,12 +1319,38 @@ function renderZoomDots() {
 
 function hideBeadEditor() {
   zoom.edit = -1;
+  editor.shoeId = null;
+  editor.shoe = null;
   $('z-edit').hidden = true;
 }
 
-function openBeadEditor(index) {
-  if (!activeShoe().hands[index]) return;
-  zoom.edit = index;
+/** The hand the open editor is working on, or null when its slot is blank. */
+function editHand() {
+  const shoe = editShoe();
+  if (!shoe || zoom.edit < 0) return null;
+  return shoe.hands[zoom.edit] || null;
+}
+
+function editShoe() {
+  if (editor.shoe) return editor.shoe;                 // a view-only blank board
+  if (!editor.shoeId) return null;
+  return state.shoes.find((s) => s.id === editor.shoeId) || null;
+}
+
+/**
+ * Open the hand editor on one bead. A filled bead edits in place; a blank slot
+ * (the hole a delete left, or the slot past the last bead) is where the next
+ * tapped result lands, so picking an outcome there creates the hand.
+ */
+function openBeadEditor(index, shoe) {
+  const target = shoe || viewShoe();
+  const i = index | 0;
+  if (!slotInUse(target, i) && i !== beadsOf(target)) return;
+  editor.shoeId = target.id || null;
+  // an empty table tab has a throwaway view shoe; resolving it lazily would
+  // mint a real game, so hold the reference the board is already drawing
+  editor.shoe = target.id ? null : target;
+  zoom.edit = i;
   $('z-edit').hidden = false;
   refreshBeadEditor();
   haptic();
@@ -891,8 +1366,26 @@ function beadTags(hand) {
 }
 
 function refreshBeadEditor() {
-  const hand = activeShoe().hands[zoom.edit];
-  if (!hand) { hideBeadEditor(); return; }
+  const hand = editHand();
+  if (!editShoe()) { hideBeadEditor(); return; }
+
+  if (!hand) {
+    // a blank slot: the editor becomes "what goes in this bead?"
+    $('z-edit-title').textContent = 'Empty bead ' + (zoom.edit + 1) + ' · tap a result';
+    Array.prototype.forEach.call(document.querySelectorAll('#z-edit-out .eo'), (b) => {
+      b.classList.remove('on');
+      b.setAttribute('aria-pressed', 'false');
+    });
+    const vals = $('z-edit-vals');
+    vals.innerHTML = '';
+    Array.prototype.forEach.call(document.querySelectorAll('#z-edit .eo.flag'), (b) => {
+      b.classList.remove('on');
+      b.setAttribute('aria-pressed', 'false');
+    });
+    $('z-edit-del').disabled = true;
+    return;
+  }
+  $('z-edit-del').disabled = false;
 
   const tags = beadTags(hand);
   $('z-edit-title').textContent = 'Hand ' + (zoom.edit + 1) + ' · ' + HAND_NAMES[hand.o] +
@@ -928,21 +1421,42 @@ function refreshBeadEditor() {
 function afterBeadEdit() {
   saveState();
   refreshBeadEditor();
-  renderZoom();
+  if (zoom.open) renderZoom();
   render();
+  if (!$('entry').hidden) renderEntryState(computeStats(liveHands(viewShoe())));
   haptic();
 }
 
+/**
+ * Write the edited slot back into its shoe. On an empty table tab the board is
+ * drawing a throwaway shoe, so the view is refreshed from the write instead.
+ */
+function putEditHand(hand) {
+  const shoe = editShoe();
+  if (!shoe) return;
+  setBeadAt(shoe, zoom.edit, hand);
+  if (shoe.id) return;                          // real game: same object, done
+  // promote the throwaway board into the viewed table so the hand sticks
+  const fresh = entryShoe();                    // mints this table's game
+  fresh.hands = shoe.hands.slice();
+  fresh.beads = shoe.beads;
+  editor.shoe = shoe;                           // keep drawing the same board
+  editor.shoeId = fresh.id;
+}
+
 function setBeadOutcome(o) {
-  const hand = activeShoe().hands[zoom.edit];
-  if (!hand || hand.o === o) return;
+  const shoe = editShoe();
+  if (!shoe) return;
+  const hand = shoe.hands[zoom.edit] || { o: null, bp: 0, pp: 0, nat: 0 };
+  if (hand.o === o) return;
   playClip(o);
   hand.o = o;
+  putEditHand(hand);
   afterBeadEdit();
 }
 
 function setBeadValue(v) {
-  const hand = activeShoe().hands[zoom.edit];
+  const hand = editHand();
   if (!hand) return;
   if (v === null) delete hand.v;
   else hand.v = v;
@@ -950,22 +1464,32 @@ function setBeadValue(v) {
 }
 
 function toggleBeadFlag(key) {
-  const hand = activeShoe().hands[zoom.edit];
+  const hand = editHand();
   if (!hand) return;
   hand[key] = hand[key] ? 0 : 1;
   afterBeadEdit();
 }
 
+/**
+ * Delete a hand. The bead's slot is left blank instead of closing the plate up,
+ * so the gap stays tappable and the next hand taken there fills it.
+ */
 function deleteBead() {
-  const shoe = activeShoe();
+  const shoe = editShoe();
   const i = zoom.edit;
-  if (!shoe.hands[i]) return;
-  shoe.hands.splice(i, 1);
+  if (!shoe || !shoe.hands[i]) return;
+  clearBeadAt(shoe, i);
   hideBeadEditor();
   saveState();
-  renderZoom();
+  if (zoom.open) renderZoom();
   render();
-  flash('Hand ' + (i + 1) + ' deleted');
+  if (!$('entry').hidden) {
+    // the owner was entering hands when they corrected this bead, so keep the
+    // plate exactly as long as it was and stand the next hand in that slot
+    entryBead.sel = i;
+    renderEntryState(computeStats(liveHands(viewShoe())));
+  }
+  flash('Hand ' + (i + 1) + ' cleared · next hand fills that bead');
   haptic();
 }
 
@@ -1016,7 +1540,7 @@ function bindZoom() {
 
     if (adx < 10 && ady < 10) {
       const cell = d.target.closest && d.target.closest('[data-hand]');
-      if (cell && zoomCard().key === 'bead') openBeadEditor(Number(cell.dataset.hand));
+      if (cell && zoomCard().key === 'bead') openBeadEditor(Number(cell.dataset.hand), viewShoe());
       return;
     }
     if (adx > 46 && adx > ady * 1.15) { pageZoom(dx < 0 ? 1 : -1); return; }
@@ -1112,9 +1636,13 @@ function haptic() {
  * number button, or null when they tapped the plain strip at the bottom of the
  * pad ("record the hand, no value"). Values are stored on the hand but never
  * touch the road engine — the roads only care about the winner.
+ *
+ * `slot` is the bead plate slot to write into: the one the owner tapped on the
+ * entry plate, or the next free slot when nothing is picked. A slot inside the
+ * plate's tail (a bead that was deleted) is filled, not skipped.
  */
-function addHand(outcome, value) {
-  const shoe = activeShoe();
+function addHand(outcome, value, slot) {
+  const shoe = entryShoe();
   const hand = {
     o: outcome,
     bp: ui.mods.bp ? 1 : 0,
@@ -1123,7 +1651,14 @@ function addHand(outcome, value) {
   };
   const v = Number(value);
   if (value !== null && value !== undefined && v >= 0 && v <= 10) hand.v = v;
-  shoe.hands.push(hand);
+
+  const n = beadsOf(shoe);
+  const picked = (typeof slot === 'number') ? slot : entryBead.sel;
+  const at = (picked >= 0 && picked <= n && !shoe.hands[picked]) ? picked : n;
+  setBeadAt(shoe, at, hand);
+  entryBead.sel = -1;
+
+
   ui.mods = { bp: false, pp: false, nat: false };
   saveState();
   playClip(outcome);
@@ -1132,40 +1667,76 @@ function addHand(outcome, value) {
 }
 
 function undo() {
-  const shoe = activeShoe();
-  if (!shoe.hands.length) { flash('Nothing to undo'); return; }
-  shoe.hands.pop();
+  const shoe = viewShoe();
+  const live = liveHands(shoe);
+  if (!live.length) { flash('Nothing to undo'); return; }
+  // remove the newest hand that is still on the plate, leaving its slot blank
+  for (let i = beadsOf(shoe) - 1; i >= 0; i -= 1) {
+    if (shoe.hands[i]) { clearBeadAt(shoe, i); break; }
+  }
   saveState();
   haptic();
   render();
 }
 
+/**
+ * Start a brand new game on the table being viewed. With multi table on, only
+ * that table gets a fresh shoe — the other tables keep their games. With multi
+ * table off it archives the current shoe exactly as before.
+ */
 function newShoe() {
+  if (state.settings.multiTable) {
+    const i = viewIndex();
+    const current = slotShoe(i);
+    if (current && current.hands.length === 0) { flash('Shoe already empty'); return; }
+    const shoe = makeShoe();
+    state.shoes.unshift(shoe);
+    slots()[i] = shoe.id;
+    state.activeId = shoe.id;
+    state.settings.viewTable = i;
+    trimShoes();
+    saveState();
+    closeSheets();
+    render();
+    flash('New shoe on ' + tableLabel(i));
+    return;
+  }
+
   const current = state.shoes.find((s) => s.id === state.activeId);
   if (current && current.hands.length === 0) { flash('Shoe already empty'); return; }
   const shoe = makeShoe();
   state.shoes.unshift(shoe);
   state.activeId = shoe.id;
-  if (state.shoes.length > MAX_SHOES) state.shoes.length = MAX_SHOES;
+  trimShoes();
   saveState();
   closeSheets();
   render();
   flash('New shoe started');
 }
 
+/** Drop the oldest games first, but never a game that sits on a table now. */
+function trimShoes() {
+  if (state.shoes.length <= MAX_SHOES) return;
+  const onTable = slots().filter(Boolean);
+  for (let i = state.shoes.length - 1; i >= 0 && state.shoes.length > MAX_SHOES; i -= 1) {
+    const id = state.shoes[i].id;
+    if (onTable.indexOf(id) < 0 && id !== state.activeId) state.shoes.splice(i, 1);
+  }
+}
+
+
 /* ---------------- entry pad ---------------- */
 
 const PADS = [
   { o: 'B', cls: 'b', name: 'Banker' },
-  { o: 'P', cls: 'p', name: 'Player' },
-  { o: 'T', cls: 't', name: 'Tie' }
+  { o: 'P', cls: 'p', name: 'Player' }
 ];
 const PAD_VALUES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 /**
- * Three large outcome pads. Each pad is: name + running count, a 0-10 value
- * grid, and a plain colour strip along the bottom that records the hand
- * without a value.
+ * One large pad per side (Banker, Player): name + running count, a 0-10 value
+ * grid, and a plain colour strip along the bottom that records the hand with no
+ * value. The third column is the bead plate + Tie button, not a third pad.
  */
 function buildPads() {
   const wrap = $('pads');
@@ -1197,7 +1768,7 @@ function buildPads() {
 function openEntry() {
   ui.mods = { bp: false, pp: false, nat: false };
   $('entry').hidden = false;
-  renderEntryState(computeStats(activeShoe().hands));
+  renderEntryState(computeStats(entryShoe().hands));
 }
 
 function closeEntry() {
@@ -1636,7 +2207,7 @@ function updateStrip() {
 function importScan() {
   const seq = scanSequence();
   if (!seq.length) return;
-  const shoe = activeShoe();
+  const shoe = entryShoe();
   seq.forEach((hand) => shoe.hands.push({ o: hand.o }));
   saveState();
   const n = seq.length;
@@ -1763,13 +2334,15 @@ function bindScan() {
 
 function openMenu() { updateMenuLabels(); $('menu').hidden = false; }
 function openHistory() { renderHistory(); $('history').hidden = false; }
-function closeSheets() { $('menu').hidden = true; $('history').hidden = true; }
+function closeSheets() { $('menu').hidden = true; $('history').hidden = true; $('details').hidden = true; }
 
 function updateMenuLabels() {
   $('m-sound-state').textContent = state.settings.sound ? 'On' : 'Off';
   $('m-haptics-state').textContent = state.settings.haptics ? 'On' : 'Off';
+  $('m-invert-state').textContent = state.settings.invert ? 'On' : 'Off';
   $('m-build').textContent = APP_BUILD + (window.__NATIVE__ ? ' · app' : ' · browser');
   const archived = state.shoes.filter((s) => s.id !== state.activeId && s.hands.length);
+  renderMenuSlots();
   $('m-history-meta').textContent = archived.length
     ? archived.length + ' archived shoe' + (archived.length === 1 ? '' : 's')
     : 'No archived shoes';
@@ -1783,26 +2356,147 @@ function fmtDate(ts) {
   } catch (err) { return ''; }
 }
 
+/* ---------------- settings: multi table + table summary ----------------
+   The menu toggle turns the feature on; under it, one line per table shows
+   which game that slot is showing, with Edit details right there. `slug` is
+   what the bottom-bar button prints, so the board itself names the table. */
+
+function detailSummary(shoe) {
+  const d = detailOf(shoe);
+  const bits = [];
+  if (d.loc) bits.push(d.loc);
+  const money = (n) => (n === 0 || n ? String(n) : '');
+  if (money(d.min) || money(d.max)) {
+    bits.push(((money(d.min) || '?') + '–' + (money(d.max) || '?')) + ' bet');
+  }
+  if (money(d.win) || money(d.loss)) {
+    bits.push('W ' + (money(d.win) || '0') + ' / L ' + (money(d.loss) || '0'));
+  }
+  return bits.join(' · ');
+}
+
+function renderMenuSlots() {
+  $('m-multi-state').textContent = state.settings.multiTable ? 'On' : 'Off';
+  const list = $('m-tables');
+  list.hidden = !state.settings.multiTable;
+  if (!state.settings.multiTable) { list.innerHTML = ''; renderTableBtn(); return; }
+
+  list.innerHTML = '';
+  for (let i = 0; i < TABLE_COUNT; i += 1) {
+    const shoe = slotShoe(i);
+    const showing = i === viewIndex();
+    const st = shoe ? computeStats(liveHands(shoe)) : null;
+    const d = detailOf(shoe);
+    const sum = detailSummary(shoe);
+    const row = document.createElement('div');
+    row.className = 'slot-row' + (showing ? ' current' : '') + (shoe ? '' : ' empty');
+    row.innerHTML =
+      '<span class="slot-num">' + (i + 1) + '</span>' +
+      '<div class="slot-main">' +
+        '<b>' + escapeHtml(d.name || (shoe ? (showing ? 'Showing now' : 'Table ' + (i + 1)) : 'Empty table')) + '</b>' +
+        '<small>' + (shoe
+          ? (st.total + ' hands · B ' + st.B + ' / P ' + st.P + ' / T ' + st.T + (sum ? ' · ' + escapeHtml(sum) : ''))
+          : 'Tap Edit to give it a game') + '</small>' +
+      '</div>' +
+      '<div class="slot-actions">' +
+        (shoe && !showing ? '<button class="mini-btn" data-show="' + i + '">Show</button>' : '') +
+        '<button class="mini-btn" data-edit="' + i + '">Edit</button>' +
+      '</div>';
+    list.appendChild(row);
+  }
+
+  list.querySelectorAll('[data-show]').forEach((btn) => {
+    btn.addEventListener('click', () => { setViewTable(Number(btn.dataset.show)); renderMenuSlots(); });
+  });
+  list.querySelectorAll('[data-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => openDetails(Number(btn.dataset.edit)));
+  });
+  renderTableBtn();
+}
+
+/**
+ * The bottom-bar table button names the table it takes you TO ("Table 2" while
+ * table 1 is on screen), the same way the Chart button names the page it opens.
+ * With multi table off the button is hidden, and it goes with the invert swap.
+ */
+function renderTableBtn() {
+  const btn = $('btn-table');
+  if (!btn) return;
+  btn.hidden = !state.settings.multiTable;
+  if (!state.settings.multiTable) return;
+  const next = nextTableIndex();
+  const here = viewIndex();
+  btn.textContent = tableLabel(next);
+  btn.title = 'Showing ' + tableLabel(here) + ' — tap for ' + tableLabel(next);
+  btn.setAttribute('aria-label', 'Showing ' + tableLabel(here) + ', tap to show ' + tableLabel(next));
+}
+
+/** Invert: swap the Banker and Player colours once, for the whole app. */
+function setInvert(on) {
+  state.settings.invert = !!on;
+  document.documentElement.classList.toggle('invert', state.settings.invert);
+  saveState();
+  render();
+  haptic();
+}
+
+function renderInvertBtn() {
+  const btn = $('btn-invert');
+  if (!btn) return;
+  btn.classList.toggle('on', !!state.settings.invert);
+  btn.setAttribute('aria-pressed', state.settings.invert ? 'true' : 'false');
+  btn.title = state.settings.invert
+    ? 'Colours inverted: Banker blue, Player red — tap to restore'
+    : 'Invert colours: Banker blue, Player red';
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
 function renderHistory() {
   const list = $('h-list');
   const shoes = state.shoes.filter((s) => s.hands.length);
+  const multi = state.settings.multiTable;
   if (!shoes.length) {
     list.innerHTML = '<div class="empty-note">No shoes recorded yet.</div>';
     return;
   }
   list.innerHTML = '';
   shoes.forEach((shoe) => {
-    const st = computeStats(shoe.hands);
+    const st = computeStats(liveHands(shoe));
     const isActive = shoe.id === state.activeId;
+    const at = slotOfShoe(shoe.id);
+    const d = detailOf(shoe);
+    const sum = detailSummary(shoe);
+    const tags = [];
+    tags.push(st.total + ' hands · B ' + st.B + ' / P ' + st.P + ' / T ' + st.T +
+      ' · pairs ' + st.bp + '/' + st.pp + ' · natural ' + st.nat);
+    if (sum) tags.push(escapeHtml(sum));
+
+    // table buttons sit to the LEFT of Open; the one holding this game is lit
+    let slots = '';
+    if (multi) {
+      for (let i = 0; i < TABLE_COUNT; i += 1) {
+        slots += '<button class="mini-btn slot-btn' + (at === i ? ' on' : '') +
+          '" data-slot="' + i + '" data-shoe="' + shoe.id + '" title="Show this game on table ' + (i + 1) + '">T' + (i + 1) + '</button>';
+      }
+    }
+
     const row = document.createElement('div');
     row.className = 'shoe-row';
     row.innerHTML =
       '<div class="sr-main">' +
-        '<b>' + fmtDate(shoe.startedAt) + (isActive ? ' · current' : '') + '</b>' +
-        '<small>' + st.total + ' hands · B ' + st.B + ' / P ' + st.P + ' / T ' + st.T +
-          ' · pairs ' + st.bp + '/' + st.pp + ' · natural ' + st.nat + '</small>' +
+        '<b>' + escapeHtml(d.name || fmtDate(shoe.startedAt)) +
+          (isActive ? ' · current' : '') +
+          (at >= 0 ? ' · <span class="sr-slot">Table ' + (at + 1) + '</span>' : '') + '</b>' +
+        '<small>' + tags.join(' · ') + '</small>' +
       '</div>' +
       '<div class="sr-actions">' +
+        (multi ? slots : '') +
+        '<button class="mini-btn" data-edit="' + shoe.id + '">Edit</button>' +
         (isActive ? '' : '<button class="mini-btn" data-open="' + shoe.id + '">Open</button>') +
         '<button class="mini-btn danger" data-del="' + shoe.id + '">Delete</button>' +
       '</div>';
@@ -1811,20 +2505,36 @@ function renderHistory() {
 
   list.querySelectorAll('[data-open]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeId = btn.dataset.open;
+      const id = btn.dataset.open;
+      const at = slotOfShoe(id);
+      state.activeId = id;
+      if (state.settings.multiTable && at >= 0) state.settings.viewTable = at;
       saveState();
       closeSheets();
       render();
       flash('Shoe loaded');
     });
   });
+  list.querySelectorAll('[data-slot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      assignSlot(Number(btn.dataset.slot), btn.dataset.shoe);
+      renderHistory();
+      flash('Table ' + (Number(btn.dataset.slot) + 1) + ' set');
+    });
+  });
+  list.querySelectorAll('[data-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => openDetailsForShoe(btn.dataset.edit));
+  });
   list.querySelectorAll('[data-del]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.del;
       state.shoes = state.shoes.filter((s) => s.id !== id);
+      slots().forEach((sid, i) => { if (sid === id) slots()[i] = null; });
       if (state.activeId === id) state.activeId = state.shoes[0] ? state.shoes[0].id : null;
+      syncActive();
       saveState();
       renderHistory();
+      renderMenuSlots();
       render();
       flash('Shoe deleted');
     });
@@ -1838,12 +2548,11 @@ function bind() {
   bindZoom();
   bindPages();
   $('btn-add').addEventListener('click', openEntry);
-  $('btn-undo').addEventListener('click', undo);
   $('btn-menu').addEventListener('click', openMenu);
   $('e-close').addEventListener('click', closeEntry);
   $('e-undo').addEventListener('click', () => {
     undo();
-    renderEntryState(computeStats(activeShoe().hands));
+    renderEntryState(computeStats(liveHands(viewShoe())));
   });
   $('m-close').addEventListener('click', closeSheets);
   $('h-close').addEventListener('click', closeSheets);
@@ -1859,6 +2568,26 @@ function bind() {
     state.settings.haptics = !state.settings.haptics;
     saveState(); updateMenuLabels(); haptic();
   });
+  $('m-multi').addEventListener('click', () => setMultiTable(!state.settings.multiTable));
+  $('m-invert').addEventListener('click', () => {
+    setInvert(!state.settings.invert);
+    updateMenuLabels();
+  });
+
+  $('btn-invert').addEventListener('click', () => {
+    setInvert(!state.settings.invert);
+    flash(state.settings.invert ? 'Colours inverted' : 'Colours restored');
+  });
+
+  $('btn-table').addEventListener('click', () => {
+    setViewTable(nextTableIndex());
+    renderMenuSlots();
+  });
+
+  $('d-save').addEventListener('click', saveDetails);
+  $('d-reset').addEventListener('click', clearDetails);
+  $('d-close').addEventListener('click', closeDetails);
+  $('details').addEventListener('click', (ev) => { if (ev.target.id === 'details') closeDetails(); });
 
   // value buttons and the plain bottom strip both record a hand
   $('pads').addEventListener('click', (ev) => {
@@ -1868,11 +2597,42 @@ function bind() {
     if (blank) addHand(blank.dataset.o, null);
   });
 
+  // the bead plate took the Tie pad's place, so Tie is its own button
+  $('e-tie').addEventListener('click', () => addHand('T'));
+
+  // tapping a bead is the whole point of keeping the plate in the entry sheet:
+  // a filled bead opens the hand editor, a blank one is where the next hand goes
+  $('e-bead').addEventListener('click', (ev) => {
+    const cell = ev.target.closest('[data-bead]');
+    if (!cell) return;
+    const i = Number(cell.dataset.bead);
+    const shoe = viewShoe();
+    if (shoe.hands[i]) {
+      entryBead.sel = -1;
+      openBeadEditor(i, shoe);
+      return;
+    }
+    if (!slotInUse(shoe, i)) return;
+    // a blank slot: the next tapped result is written here and the selection
+    // is shown, so a mis-tap costs one more tap instead of a wrong hand
+    entryBead.sel = (entryBead.sel === i) ? -1 : i;
+    Array.prototype.forEach.call(document.querySelectorAll('#e-bead .gc'), (el) => {
+      el.classList.toggle('picked', Number(el.dataset.bead) === entryBead.sel);
+    });
+    flash(entryBead.sel === i ? 'Next hand fills bead ' + (i + 1) : 'Bead ' + (i + 1) + ' released');
+    haptic();
+  });
+
+  window.addEventListener('resize', () => {
+    if ($('entry').hidden) return;
+    renderEntryPlate(viewShoe(), computeStats(liveHands(viewShoe())));
+  });
+
   document.querySelectorAll('.mod').forEach((btn) => {
     btn.addEventListener('click', () => {
       const m = btn.dataset.mod;
       ui.mods[m] = !ui.mods[m];
-      renderEntryState(computeStats(activeShoe().hands));
+      renderEntryState(computeStats(liveHands(viewShoe())));
     });
   });
 
@@ -1905,6 +2665,7 @@ function bind() {
 
     if (key === 'escape') {
       if (!$('scan').hidden) closeScan();
+      else if (!$('details').hidden) closeDetails();
       else if (entryOpen) closeEntry();
       else closeSheets();
       return;
@@ -1927,13 +2688,13 @@ function bind() {
     if (key === 'b' || key === '1') addHand('B');
     else if (key === 'p' || key === '2') addHand('P');
     else if (key === 't' || key === '3') addHand('T');
-    else if (key === '4') { ui.mods.bp = !ui.mods.bp; renderEntryState(computeStats(activeShoe().hands)); }
-    else if (key === '5') { ui.mods.pp = !ui.mods.pp; renderEntryState(computeStats(activeShoe().hands)); }
-    else if (key === '6') { ui.mods.nat = !ui.mods.nat; renderEntryState(computeStats(activeShoe().hands)); }
+    else if (key === '4') { ui.mods.bp = !ui.mods.bp; renderEntryState(computeStats(liveHands(viewShoe()))); }
+    else if (key === '5') { ui.mods.pp = !ui.mods.pp; renderEntryState(computeStats(liveHands(viewShoe()))); }
+    else if (key === '6') { ui.mods.nat = !ui.mods.nat; renderEntryState(computeStats(liveHands(viewShoe()))); }
     else if ((ev.ctrlKey || ev.metaKey) && key === 'z') {
       ev.preventDefault();
       undo();
-      renderEntryState(computeStats(activeShoe().hands));
+      renderEntryState(computeStats(liveHands(viewShoe())));
     }
   });
 
@@ -1953,6 +2714,9 @@ function bind() {
 /* ---------------- boot ---------------- */
 
 function boot() {
+  // the saved colour choice has to be on the root before the first paint, or
+  // the board flashes the default red/blue and then swaps
+  document.documentElement.classList.toggle('invert', !!state.settings.invert);
   buildPads();
   bind();
   render();

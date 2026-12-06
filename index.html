@@ -144,21 +144,27 @@
 
 <footer id="bar">
   <div class="stats" id="stats">
-    <span class="stat s-b"><i class="dot-c b"></i><em>Banker</em><b id="st-b">0</b></span>
-    <span class="stat s-p"><i class="dot-c p"></i><em>Player</em><b id="st-p">0</b></span>
-    <span class="stat s-t"><i class="dot-c t"></i><em>Tie</em><b id="st-t">0</b></span>
-    <span class="stat"><i class="dot-c b small"></i><em>B Pair</em><b id="st-bp">0</b></span>
-    <span class="stat"><i class="dot-c p small"></i><em>P Pair</em><b id="st-pp">0</b></span>
-    <span class="stat"><i class="dot-c nat"></i><em>Natural</em><b id="st-nat">0</b></span>
+    <span class="stat s-b"><i class="dot-c b"></i><b id="st-b">0</b></span>
+    <span class="stat s-p"><i class="dot-c p"></i><b id="st-p">0</b></span>
+    <span class="stat s-t"><i class="dot-c t"></i><b id="st-t">0</b></span>
+    <span class="stat"><i class="dot-c b small"></i><b id="st-bp">0</b></span>
+    <span class="stat"><i class="dot-c p small"></i><b id="st-pp">0</b></span>
+    <span class="stat"><i class="dot-c nat"></i><b id="st-nat">0</b></span>
     <span class="stat stat-game"><em>Game</em><b id="st-game">0</b></span>
   </div>
   <div class="bar-actions">
     <button id="btn-add" class="btn primary" type="button">
       <span class="plus">+</span><span>Add Hand</span>
     </button>
+    <button id="btn-table" class="btn table-btn" type="button" hidden aria-label="Switch table">Table 2</button>
     <button id="btn-pages" class="btn" type="button" aria-label="Show the running total chart">Chart</button>
     <button id="btn-photo" class="btn" type="button" aria-label="Import from photo">Photo</button>
-    <button id="btn-undo" class="btn" type="button">Undo</button>
+    <button id="btn-invert" class="btn invert-btn" type="button" aria-pressed="false"
+            title="Invert colours: Banker blue, Player red"
+            aria-label="Invert the Banker and Player colours">
+      <span class="swap-dots" aria-hidden="true"><i class="dot-c b"></i><i class="dot-c p"></i></span>
+      <span class="swap-word">Invert</span>
+    </button>
     <button id="btn-menu" class="btn icon" type="button" aria-label="Menu">&hellip;</button>
   </div>
 </footer>
@@ -185,9 +191,26 @@
       <span class="last-hand" id="e-last">Last hand: &mdash;</span>
     </div>
 
-    <!-- one pad per outcome: tap a 0-10 value, or tap the plain strip at the
-         bottom of the pad to record the hand without a value -->
-    <div class="pads" id="pads"></div>
+    <div class="entry-grid">
+      <!-- one pad per bank/player outcome: tap a 0-10 value, or tap the plain
+           strip at the bottom of the pad to record the hand without a value -->
+      <div class="pads" id="pads"></div>
+
+      <!-- the tie area is a live bead plate now; the Tie button under it
+           records the hand -->
+      <aside class="entry-plate" id="e-plate">
+        <header class="plate-head">
+          <span>Bead Plate</span>
+          <b id="e-bead-count">0</b>
+        </header>
+        <div class="plate-scroll" id="e-bead-scroll">
+          <div class="grid" id="e-bead"></div>
+        </div>
+        <button class="tie-btn" id="e-tie" type="button" aria-label="Record a tie">
+          <span>Tie</span><b id="e-tie-count">0</b>
+        </button>
+      </aside>
+    </div>
   </div>
 </div>
 
@@ -200,6 +223,9 @@
       <button class="sheet-btn" id="m-history" type="button"><b>History</b><span id="m-history-meta">No archived shoes</span></button>
       <button class="sheet-btn toggle" id="m-sound" type="button"><b>Sound</b><span id="m-sound-state">On</span></button>
       <button class="sheet-btn toggle" id="m-haptics" type="button"><b>Haptics</b><span id="m-haptics-state">On</span></button>
+      <button class="sheet-btn toggle" id="m-multi" type="button"><b>Multi Table</b><span id="m-multi-state">Off</span></button>
+      <div class="table-slot-list" id="m-tables" hidden></div>
+      <button class="sheet-btn toggle" id="m-invert" type="button"><b>Invert Colours</b><span id="m-invert-state">Off</span></button>
       <div class="build-line">Version <b id="m-build">dev</b></div>
     </div>
   </div>
@@ -210,6 +236,35 @@
   <div class="sheet wide">
     <header class="sheet-head"><h3>Shoe History</h3><button class="btn ghost" id="h-close" type="button">Close</button></header>
     <div class="sheet-body" id="h-list"></div>
+  </div>
+</div>
+
+<!-- ============ EDIT TABLE DETAILS ============ -->
+<div id="details" class="sheet-wrap" hidden>
+  <div class="sheet">
+    <header class="sheet-head"><h3>Table <b id="d-slot">1</b> Details</h3><button class="btn ghost" id="d-close" type="button">Close</button></header>
+    <div class="sheet-body">
+      <label class="field"><span>Name</span>
+        <input id="d-name" type="text" maxlength="24" placeholder="Table 1" autocomplete="off" /></label>
+      <label class="field"><span>Location</span>
+        <input id="d-loc" type="text" maxlength="32" placeholder="Casino / room" autocomplete="off" /></label>
+      <div class="field-row">
+        <label class="field"><span>Min bet</span>
+          <input id="d-min" type="number" min="0" step="1" inputmode="decimal" placeholder="0" /></label>
+        <label class="field"><span>Max bet</span>
+          <input id="d-max" type="number" min="0" step="1" inputmode="decimal" placeholder="0" /></label>
+      </div>
+      <div class="field-row">
+        <label class="field"><span>Win</span>
+          <input id="d-win" type="number" step="1" inputmode="decimal" placeholder="0" /></label>
+        <label class="field"><span>Loss</span>
+          <input id="d-loss" type="number" step="1" inputmode="decimal" placeholder="0" /></label>
+      </div>
+      <div class="details-foot">
+        <button class="btn" id="d-reset" type="button">Clear</button>
+        <button class="btn primary" id="d-save" type="button">Save</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -275,7 +330,11 @@
 
   <nav class="zoom-dots" id="z-dots" aria-label="Cards"></nav>
 
-  <!-- bead editor: edit any hand out of order without touching the others -->
+</div>
+
+<!-- ============ HAND EDITOR ============
+     One editor for any bead: opened from the enlarged plate or from the bead
+     plate in the entry sheet, so it sits outside #zoom and covers both. -->
   <div class="bead-edit" id="z-edit" hidden>
     <header class="bead-edit-head">
       <b id="z-edit-title">Hand 1</b>
@@ -303,7 +362,6 @@
       <button class="btn" id="z-edit-del" type="button">Delete hand</button>
     </div>
   </div>
-</div>
 
 <div id="toast" class="toast" hidden></div>
 

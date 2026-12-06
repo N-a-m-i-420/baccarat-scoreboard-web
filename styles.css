@@ -23,6 +23,22 @@
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
+/* ---------- invert ----------
+   One class on <html> swaps the two outcome colours everywhere they are drawn
+   from the palette: beads, big road marks, pairs, predictor, pads and editors.
+   Nothing is repainted per element, so the swap is a single style recalculation
+   and cannot disagree with the roads themselves. */
+html.invert {
+  --b: #1d5fa8;      /* Banker reads blue */
+  --p: #cf3127;      /* Player reads red  */
+}
+
+/* the two entry pads carry their own gradient, so name the colours per pad */
+html.invert .pad-b { background: linear-gradient(180deg, #2d78c9 0%, #14477f 100%); }
+html.invert .pad-p { background: linear-gradient(180deg, #e04a3c 0%, #b32419 100%); }
+html.invert .pad-b .pad-name,
+html.invert .pad-p .pad-name { color: #fff; }
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
 html, body {
@@ -476,6 +492,22 @@ body {
 
 .bar-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
+/* Invert: the swap glyph names the two colours it exchanges, so the button
+   reads as a toggle without needing a label on a narrow screen. */
+.invert-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.invert-btn .swap-dots { display: inline-flex; align-items: center; }
+.invert-btn .swap-dots .dot-c { width: .6em; height: .6em; }
+.invert-btn .swap-dots .dot-c + .dot-c { margin-left: -3px; }
+.invert-btn.on { border-color: var(--gold); box-shadow: inset 0 0 0 1px rgba(232, 201, 122, .55); }
+@media (orientation: landscape) and (max-width: 720px) {
+  .invert-btn .swap-word { display: none; }   /* the two dots carry it */
+  .invert-btn { padding: 0 clamp(6px, 1.4vh, 12px); }
+}
+
 .btn {
   font-family: var(--font);
   font-size: clamp(10px, 1.9vh, 15px);
@@ -517,7 +549,8 @@ body {
     radial-gradient(120% 100% at 50% 0%, #17482f 0%, #0b2f20 55%, #061a12 100%);
   color: #f3e7c8;
   padding: calc(env(safe-area-inset-top) + 4px) 8px calc(env(safe-area-inset-bottom) + 6px);
-  animation: fadein .12s ease;
+  /* no opacity animation on a full-screen fixed layer: it can flash white */
+  animation: none;
 }
 .overlay[hidden] { display: none; }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
@@ -611,18 +644,22 @@ body {
   text-overflow: ellipsis;
 }
 
-/* ---------- value pads (one per outcome) ---------- */
-.pads {
+/* ---------- value pads (one per side) + entry bead plate ---------- */
+.entry-grid {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .86fr);
   gap: 8px;
+}
+
+.pads {
+  display: contents;
 }
 
 /* a tablet does not need 700px tall pads: cap them and centre the block */
 @media (min-width: 900px) and (min-height: 620px) {
-  .pads { max-height: 430px; }
+  .entry-grid { max-height: 430px; }
   .entry-body { justify-content: center; }
 }
 
@@ -728,6 +765,103 @@ body {
 .pad-p { background: linear-gradient(180deg, #2d78c9 0%, #14477f 100%); }
 .pad-t { background: linear-gradient(180deg, #2fa465 0%, #146c3c 100%); }
 
+/* ---------- entry bead plate (replaces the Tie pad) ---------- */
+.entry-plate {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, .17);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, .3), 0 1px 0 rgba(255, 255, 255, .16) inset;
+}
+
+.plate-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 9px 1px;
+  font-size: clamp(10px, 2.3vh, 19px);
+  font-weight: 800;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: #f3e7c8;
+}
+.plate-head b {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .25);
+  font-size: clamp(9px, 1.9vh, 15px);
+  font-variant-numeric: tabular-nums;
+}
+
+.plate-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #f4ead2;
+  border-radius: 6px;
+  margin: 0 4px;
+}
+
+#e-bead { grid-auto-rows: var(--bead, 12px); grid-auto-columns: var(--bead, 12px); }
+#e-bead .gc { border-right: 1px solid rgba(109, 83, 51, .16); border-bottom: 1px solid rgba(109, 83, 51, .16); }
+#e-bead .gc .mk { width: 74%; height: 74%; }
+#e-bead .mk.b { background: var(--b); }
+#e-bead .mk.p { background: var(--p); }
+#e-bead .mk.t { background: var(--t); }
+#e-bead .gc.newest { background: rgba(232, 201, 122, .3); }
+/* a blank plate slot that is inside the shoe: a hole or the next free bead */
+#e-bead .gc.hole { background: rgba(109, 83, 51, .07); cursor: pointer; }
+#e-bead .gc.hole.next { background: rgba(232, 201, 122, .22); }
+#e-bead .gc.picked {
+  background: rgba(232, 201, 122, .5);
+  box-shadow: inset 0 0 0 2px var(--gold), 0 0 0 2px rgba(232, 201, 122, .35);
+  z-index: 2;
+}
+#e-bead .gc.picked::after {
+  content: '';
+  position: absolute; inset: 18%;
+  border: 1px dashed rgba(90, 62, 30, .75);
+  border-radius: 2px;
+}
+#e-bead .gc[data-bead]:not(.hole):active { box-shadow: inset 0 0 0 2px var(--gold); }
+#e-bead .gc[data-bead] { touch-action: manipulation; }
+
+.tie-btn {
+  flex: 0 0 clamp(34px, 17%, 62px);
+  margin: 5px 4px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #2fa465 0%, #146c3c 100%);
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .28);
+  color: #fff;
+  font-family: var(--font);
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  font-size: clamp(12px, 2.6vh, 22px);
+  cursor: pointer;
+  transition: transform .06s ease, filter .1s ease;
+}
+.tie-btn b {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .28);
+  font-size: clamp(10px, 2vh, 16px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .04em;
+}
+.tie-btn:active { filter: brightness(1.14); transform: translateY(1px); }
+
 @media (orientation: landscape) and (max-width: 720px) {
   .last-hand { display: none; }
   .mod { padding: 0 7px; }
@@ -751,7 +885,12 @@ body {
   align-items: flex-end;
   justify-content: center;
   padding: 8px;
-  animation: fadein .12s ease;
+  /* No animation on this layer. It covers the whole viewport, and animating a
+     full-screen fixed layer's opacity makes the compositor flash the unpainted
+     (white) backdrop for one frame when it appears — the intermittent flash
+     seen when opening Settings. The fade belongs on the panel, which is small
+     enough that there is nothing behind it to show through. */
+  animation: none;
 }
 .sheet-wrap[hidden] { display: none; }
 
@@ -853,6 +992,14 @@ body {
   animation: fadein .12s ease;
 }
 .toast[hidden] { display: none; }
+
+/* over the hand-entry sheet the toast would cover the value keys, so it moves up
+   to the header strip instead */
+#entry:not([hidden]) ~ #toast {
+  top: calc(env(safe-area-inset-top) + 44px);
+  bottom: auto;
+  font-size: 11px;
+}
 
 /* ---------- portrait guard ---------- */
 #rotate-hint { display: none; }
@@ -1091,7 +1238,8 @@ body {
   color: #f3e7c8;
   padding: calc(env(safe-area-inset-top) + 4px) calc(env(safe-area-inset-right) + 8px)
            calc(env(safe-area-inset-bottom) + 4px) calc(env(safe-area-inset-left) + 8px);
-  animation: fadein .12s ease;
+  /* no opacity animation on a full-screen fixed layer: it can flash white */
+  animation: none;
 }
 #zoom[hidden] { display: none; }
 
@@ -1270,7 +1418,8 @@ body {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  z-index: 60;
+  /* above the entry sheet (40), the enlarged card (55) and the sheets (60) */
+  z-index: 70;
   width: min(460px, 94vw);
   max-height: 94dvh;
   overflow: auto;
@@ -1336,3 +1485,78 @@ body {
 }
 .bead-edit .btn:active { background: rgba(120, 92, 52, .18); }
 .bead-edit .btn.ghost { background: rgba(255, 255, 255, .55); }
+
+/* ---------- multi table ---------- */
+/* the bottom-bar table button sits beside Chart and names the table on screen */
+#btn-table {
+  max-width: 34vw;
+  overflow: hidden;
+}
+#btn-table[hidden] { display: none; }
+#btn-table.tb-empty { opacity: .72; }
+
+.table-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 0 0;
+}
+.table-slot-list[hidden] { display: none; }
+.slot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .04);
+  border: 1px solid rgba(232, 201, 122, .16);
+}
+.slot-row.current { border-color: rgba(232, 201, 122, .5); background: rgba(232, 201, 122, .1); }
+.slot-row.empty { opacity: .7; }
+.slot-num {
+  flex: 0 0 auto;
+  width: 20px; height: 20px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  background: rgba(232, 201, 122, .16);
+  color: var(--gold);
+  font-size: 11px; font-weight: 800;
+}
+.slot-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.slot-main b { font-size: clamp(10px, 1.9vh, 14px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slot-main small { color: #9db3a4; font-size: clamp(8px, 1.6vh, 11px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slot-actions { flex: 0 0 auto; display: flex; gap: 5px; }
+
+.shoe-row .sr-actions { flex-wrap: wrap; justify-content: flex-end; }
+.sr-slot { color: var(--gold); }
+.mini-btn.slot-btn { padding: 5px 6px; min-width: 26px; color: #9db3a4; }
+.mini-btn.slot-btn.on { background: var(--gold); border-color: var(--gold); color: #2b2117; }
+
+/* ---------- table details sheet ---------- */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.field span {
+  font-size: clamp(8px, 1.6vh, 11px);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #9db3a4;
+}
+.field input {
+  font-family: var(--font);
+  font-size: clamp(11px, 2vh, 15px);
+  font-weight: 700;
+  color: #f3e7c8;
+  background: rgba(0, 0, 0, .25);
+  border: 1px solid rgba(232, 201, 122, .3);
+  border-radius: 7px;
+  padding: 7px 9px;
+  min-width: 0;
+}
+.field input:focus { outline: none; border-color: var(--gold); }
+.field-row { display: flex; gap: 8px; }
+.details-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
