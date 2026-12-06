@@ -14,6 +14,11 @@ const HAND_NAMES = { B: 'Banker', P: 'Player', T: 'Tie' };
 // Shown in the menu; never used for logic.
 const APP_BUILD = 'dev';
 
+// Bumped with every shipped www/ change. Shown next to the APK build in the menu
+// so a phone still running an older cached shell is obvious instead of looking
+// like a bug that came back.
+const SHELL_REV = 'r13';
+
 const DEFAULT_SETTINGS = {
   sound: true,
   haptics: true,
@@ -114,13 +119,16 @@ function clearBeadAt(shoe, i) {
   return true;
 }
 
-/** Write a hand into plate slot i, growing the plate to reach it. */
+/**
+ * Write a hand at plate slot i. The slot index is honoured exactly — it is not
+ * clamped to the current bead count, so a hand entered in a blank cell far out
+ * on the plate lands in THAT cell instead of being pulled back to the end of
+ * the shoe. Missing slots in between are filled with holes (null), never sparse.
+ */
 function setBeadAt(shoe, i, hand) {
-  const n = beadsOf(shoe);
-  const at = Math.max(0, Math.min(n, i | 0));
+  const at = Math.max(0, i | 0);
   while (shoe.hands.length < at) shoe.hands.push(null);   // holes, never sparse
   shoe.hands[at] = hand;                                   // fills a hole or appends
-  if (shoe.hands.length === at) shoe.hands.push(hand);
   let last = -1;
   for (let k = shoe.hands.length - 1; k >= 0; k -= 1) { if (shoe.hands[k]) { last = k; break; } }
   shoe.beads = Math.max(shoe.beads, at + 1, last + 1);
@@ -129,7 +137,12 @@ function setBeadAt(shoe, i, hand) {
 
 /** The next plate slot a new hand belongs in: the last hole, else the end. */
 function nextBeadIndex(shoe) {
-  return beadsOf(shoe);
+  if (!shoe) return 0;
+  const n = beadsOf(shoe);
+  // a hole left by a delete or an undo is where the next hand belongs — taking
+  // the appended slot instead would skip over it and leave a permanent gap
+  for (let i = 0; i < n; i += 1) if (!shoe.hands[i]) return i;
+  return n;
 }
 
 /** Hands in plate order, holes dropped — what the roads and stats read. */
@@ -383,12 +396,17 @@ function clearDetails() {
 const cellAt = (road, r, c) => road.cells.get(r + ':' + c);
 
 function computeStats(hands) {
-  const s = { B: 0, P: 0, T: 0, bp: 0, pp: 0, nat: 0, total: hands.length };
-  for (const h of hands) {
+  // hands[] is the plate order and may contain holes (null) left by a delete or
+  // an undo, so every hand has to be tested before it is read. Without the skip
+  // a single hole threw inside openEntry and the entry sheet died on open.
+  const s = { B: 0, P: 0, T: 0, bp: 0, pp: 0, nat: 0, total: 0 };
+  for (const h of hands || []) {
+    if (!h) continue;
     s[h.o] += 1;
     if (h.bp) s.bp += 1;
     if (h.pp) s.pp += 1;
     if (h.nat) s.nat += 1;
+    s.total += 1;
   }
   return s;
 }
@@ -768,6 +786,12 @@ function renderEntryState(stats) {
  * plate, and it stays pinned to the newest bead. Every bead is tappable: a
  * filled one opens the hand editor, a blank one (including the hole a delete
  * left behind) takes the next hand.
+ *
+ * Every cell inside the drawn plate is live. This was previously gated on
+ * slotInUse(), which only allows indices up to beadsOf(shoe) — so on an empty
+ * table (beads == 0) every blank except cell 0 was inert, and a hole could not
+ * be tapped at all. A blank cell now always opens the editor, which is what
+ * makes "tap the empty spot to edit the hand" work.
  */
 const entryBead = { sel: -1 };
 
@@ -795,9 +819,9 @@ function renderEntryPlate(shoe, stats) {
     for (let r = 0; r < rows; r += 1) {
       const i = c * rows + r;
       const hand = hands[i] || null;
-      // every slot inside the plate is live, and so is the one just past its
-      // end: a blank slot — including the hole a delete left — takes a hand
-      const live = hand || i <= slots;
+      // every cell the plate draws is live: a filled bead edits, a blank one
+      // (a delete hole or any empty cell) opens the editor on that slot
+      const live = true;
       let cls = 'gc';
       if (hand && i === slots - 1) cls += ' newest';
       else if (!hand && i < slots) cls += ' hole';
@@ -1345,7 +1369,7 @@ function editShoe() {
 function openBeadEditor(index, shoe) {
   const target = shoe || viewShoe();
   const i = index | 0;
-  if (!slotInUse(target, i) && i !== beadsOf(target)) return;
+  if (i < 0) return;
   editor.shoeId = target.id || null;
   // an empty table tab has a throwaway view shoe; resolving it lazily would
   // mint a real game, so hold the reference the board is already drawing
@@ -1382,10 +1406,14 @@ function refreshBeadEditor() {
       b.classList.remove('on');
       b.setAttribute('aria-pressed', 'false');
     });
-    $('z-edit-del').disabled = true;
+    // a blank slot can still be deleted: that drops the blank from the plate
+    const blank = zoom.edit < beadsOf(editShoe());
+    $('z-edit-del').disabled = !blank;
+    $('z-edit-del').textContent = blank ? 'Remove blank' : 'Delete';
     return;
   }
   $('z-edit-del').disabled = false;
+  $('z-edit-del').textContent = 'Delete';
 
   const tags = beadTags(hand);
   $('z-edit-title').textContent = 'Hand ' + (zoom.edit + 1) + ' · ' + HAND_NAMES[hand.o] +
@@ -1471,13 +1499,44 @@ function toggleBeadFlag(key) {
 }
 
 /**
+ * Drop a blank plate slot completely: the hole at i is spliced out and every
+ * later hand shifts down one. Unlike deleteBead (which leaves a tappable hole),
+ * this is the explicit "remove this blank entirely" the owner asked for after a
+ * delete: open the empty bead, pick Delete again, and the plate closes up.
+ */
+function dropBeadSlot(shoe, i) {
+  if (!shoe || shoe.hands[i] || i < 0 || i >= shoe.hands.length) return false;
+  shoe.hands.splice(i, 1);
+  let last = -1;
+  for (let k = shoe.hands.length - 1; k >= 0; k -= 1) { if (shoe.hands[k]) { last = k; break; } }
+  shoe.beads = Math.max(0, Math.max(shoe.hands.length, last + 1));
+  return true;
+}
+
+/**
  * Delete a hand. The bead's slot is left blank instead of closing the plate up,
- * so the gap stays tappable and the next hand taken there fills it.
+ * so the gap stays tappable and the next hand taken there fills it. Delete on a
+ * blank slot is the second half of that story: it drops the blank for good.
  */
 function deleteBead() {
   const shoe = editShoe();
   const i = zoom.edit;
-  if (!shoe || !shoe.hands[i]) return;
+  if (!shoe) return;
+
+  if (!shoe.hands[i]) {
+    // deleting an empty bead removes the blank slot itself
+    if (!dropBeadSlot(shoe, i)) return;
+    entryBead.sel = -1;
+    hideBeadEditor();
+    saveState();
+    if (zoom.open) renderZoom();
+    render();
+    if (!$('entry').hidden) renderEntryState(computeStats(liveHands(viewShoe())));
+    flash('Blank bead ' + (i + 1) + ' removed');
+    haptic();
+    return;
+  }
+
   clearBeadAt(shoe, i);
   hideBeadEditor();
   saveState();
@@ -1654,7 +1713,11 @@ function addHand(outcome, value, slot) {
 
   const n = beadsOf(shoe);
   const picked = (typeof slot === 'number') ? slot : entryBead.sel;
-  const at = (picked >= 0 && picked <= n && !shoe.hands[picked]) ? picked : n;
+  // Honour an explicitly tapped slot (that is the whole point of tapping a blank
+  // bead). With no slot picked, fall back to the first hole on the plate, not to
+  // the appended index — a hole left by a delete or an undo is where the next
+  // hand goes, and writing past it is what made hands appear to skip the gap.
+  const at = (picked >= 0 && !shoe.hands[picked]) ? picked : nextBeadIndex(shoe);
   setBeadAt(shoe, at, hand);
   entryBead.sel = -1;
 
@@ -1674,6 +1737,10 @@ function undo() {
   for (let i = beadsOf(shoe) - 1; i >= 0; i -= 1) {
     if (shoe.hands[i]) { clearBeadAt(shoe, i); break; }
   }
+  // the plate just changed underneath any armed bead choice, so drop it —
+  // a stale sel pointed past the holes undo left behind and made the next hand
+  // land several slots down the plate, skipping the gap it should have filled
+  entryBead.sel = -1;
   saveState();
   haptic();
   render();
@@ -1768,7 +1835,11 @@ function buildPads() {
 function openEntry() {
   ui.mods = { bp: false, pp: false, nat: false };
   $('entry').hidden = false;
-  renderEntryState(computeStats(entryShoe().hands));
+  // Render from the VIEW shoe, never the write shoe: entryShoe() mints a game
+  // for an empty table, and minting here meant merely opening the sheet gave
+  // every table a game. The viewed table keeps its own plate either way, and
+  // the game is minted the moment a hand is actually entered.
+  renderEntryState(computeStats(viewShoe().hands));
 }
 
 function closeEntry() {
@@ -2340,7 +2411,8 @@ function updateMenuLabels() {
   $('m-sound-state').textContent = state.settings.sound ? 'On' : 'Off';
   $('m-haptics-state').textContent = state.settings.haptics ? 'On' : 'Off';
   $('m-invert-state').textContent = state.settings.invert ? 'On' : 'Off';
-  $('m-build').textContent = APP_BUILD + (window.__NATIVE__ ? ' · app' : ' · browser');
+  $('m-build').textContent = APP_BUILD + ' · shell ' + SHELL_REV +
+    (window.__NATIVE__ ? ' · app' : ' · browser');
   const archived = state.shoes.filter((s) => s.id !== state.activeId && s.hands.length);
   renderMenuSlots();
   $('m-history-meta').textContent = archived.length
@@ -2415,18 +2487,20 @@ function renderMenuSlots() {
 }
 
 /**
- * The bottom-bar table button names the table it takes you TO ("Table 2" while
- * table 1 is on screen), the same way the Chart button names the page it opens.
- * With multi table off the button is hidden, and it goes with the invert swap.
+ * The bottom-bar table button names the table currently ON SCREEN, so the bar
+ * always tells you which game the board is showing; the tooltip and the screen
+ * reader label name the table a tap moves you to. (It used to name the target,
+ * which read as the bar being one table ahead of the board.) With multi table
+ * off the button is hidden, and it goes with the invert swap.
  */
 function renderTableBtn() {
   const btn = $('btn-table');
   if (!btn) return;
   btn.hidden = !state.settings.multiTable;
   if (!state.settings.multiTable) return;
-  const next = nextTableIndex();
   const here = viewIndex();
-  btn.textContent = tableLabel(next);
+  const next = nextTableIndex();
+  btn.textContent = tableLabel(here);
   btn.title = 'Showing ' + tableLabel(here) + ' — tap for ' + tableLabel(next);
   btn.setAttribute('aria-label', 'Showing ' + tableLabel(here) + ', tap to show ' + tableLabel(next));
 }
@@ -2601,25 +2675,18 @@ function bind() {
   $('e-tie').addEventListener('click', () => addHand('T'));
 
   // tapping a bead is the whole point of keeping the plate in the entry sheet:
-  // a filled bead opens the hand editor, a blank one is where the next hand goes
+  // a filled bead opens the hand editor, and a blank one opens the same editor
+  // in its "empty" form so a hand can be put in that exact slot (and a hole can
+  // be tapped rather than looking dead). Every drawn cell is live now, so there
+  // is no slotInUse() gate here.
   $('e-bead').addEventListener('click', (ev) => {
     const cell = ev.target.closest('[data-bead]');
     if (!cell) return;
     const i = Number(cell.dataset.bead);
     const shoe = viewShoe();
-    if (shoe.hands[i]) {
-      entryBead.sel = -1;
-      openBeadEditor(i, shoe);
-      return;
-    }
-    if (!slotInUse(shoe, i)) return;
-    // a blank slot: the next tapped result is written here and the selection
-    // is shown, so a mis-tap costs one more tap instead of a wrong hand
-    entryBead.sel = (entryBead.sel === i) ? -1 : i;
-    Array.prototype.forEach.call(document.querySelectorAll('#e-bead .gc'), (el) => {
-      el.classList.toggle('picked', Number(el.dataset.bead) === entryBead.sel);
-    });
-    flash(entryBead.sel === i ? 'Next hand fills bead ' + (i + 1) : 'Bead ' + (i + 1) + ' released');
+    if (shoe.hands[i]) entryBead.sel = -1;
+    openBeadEditor(i, shoe);
+    flash('Bead ' + (i + 1), 'flash');
     haptic();
   });
 
