@@ -17,7 +17,7 @@ const APP_BUILD = 'dev';
 // Bumped with every shipped www/ change. Shown next to the APK build in the menu
 // so a phone still running an older cached shell is obvious instead of looking
 // like a bug that came back.
-const SHELL_REV = 'r13';
+const SHELL_REV = 'r14';
 
 const DEFAULT_SETTINGS = {
   sound: true,
@@ -795,6 +795,12 @@ function renderEntryState(stats) {
  */
 const entryBead = { sel: -1 };
 
+/* A bead you cannot hit is a bead you cannot delete: on a small phone a full
+   shoe squeezed the entry plate down to 8-13 px cells, and the grey hole a
+   delete leaves behind was then too small to press. The plate now keeps every
+   cell thumb-sized and scrolls to the newest column instead of shrinking. */
+const ENTRY_CELL_MIN = 20;
+
 function renderEntryPlate(shoe, stats) {
   const grid = $('e-bead');
   const box = $('e-bead-scroll');
@@ -806,7 +812,8 @@ function renderEntryPlate(shoe, stats) {
   const needed = Math.max(1, Math.ceil(slots / rows));
   const w = Math.max(60, box.clientWidth);
   const h = Math.max(60, box.clientHeight);
-  const cell = Math.max(8, Math.min(Math.floor(h / rows), Math.floor(w / needed)));
+  const cell = Math.max(ENTRY_CELL_MIN,
+    Math.min(Math.floor(h / rows), Math.floor(w / needed)));
   const cols = Math.max(needed, Math.floor(w / cell));
 
   grid.style.gridAutoRows = cell + 'px';
@@ -819,20 +826,23 @@ function renderEntryPlate(shoe, stats) {
     for (let r = 0; r < rows; r += 1) {
       const i = c * rows + r;
       const hand = hands[i] || null;
-      // every cell the plate draws is live: a filled bead edits, a blank one
-      // (a delete hole or any empty cell) opens the editor on that slot
-      const live = true;
       let cls = 'gc';
       if (hand && i === slots - 1) cls += ' newest';
       else if (!hand && i < slots) cls += ' hole';
       else if (!hand && i === slots) cls += ' hole next';
-      const el = cellEl(r, c, beadInner(hand), { class: cls, 'data-bead': String(i) });
-      if (live) {
-        el.setAttribute('role', 'button');
-        el.setAttribute('aria-label', hand
-          ? 'Hand ' + (i + 1) + ', ' + HAND_NAMES[hand.o] + ', tap to edit'
-          : 'Empty bead ' + (i + 1) + ', tap to add a hand here');
-      }
+      // Every drawn cell is a real <button>: a native control is what makes the
+      // tap land on every WebView. A plain div with role="button" is a div, and
+      // a hole (the grey box a delete leaves) could swallow the press there.
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = cls;
+      el.style.gridRow = String(r + 1);
+      el.style.gridColumn = String(c + 1);
+      el.innerHTML = beadInner(hand);
+      el.setAttribute('data-bead', String(i));
+      el.setAttribute('aria-label', hand
+        ? 'Hand ' + (i + 1) + ', ' + HAND_NAMES[hand.o] + ', tap to edit'
+        : 'Empty bead ' + (i + 1) + (i < slots ? ', deleted hand, tap to restore or remove' : ', tap to add a hand here'));
       frag.appendChild(el);
     }
   }
@@ -1427,7 +1437,12 @@ function refreshBeadEditor() {
 
   const vals = $('z-edit-vals');
   vals.innerHTML = '';
-  [null].concat(PAD_VALUES).forEach((v) => {
+  // 1-9 matches the pads (0 and 10 cannot win). A shoe recorded by an older
+  // build can still hold 0 or 10, so keep that key visible or the stored value
+  // would look like it had been dropped.
+  const choices = [null].concat(PAD_VALUES);
+  if (typeof hand.v === 'number' && PAD_VALUES.indexOf(hand.v) < 0) choices.splice(1, 0, hand.v);
+  choices.forEach((v) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'eo val';
@@ -1798,12 +1813,15 @@ const PADS = [
   { o: 'B', cls: 'b', name: 'Banker' },
   { o: 'P', cls: 'p', name: 'Player' }
 ];
-const PAD_VALUES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+/* 1-9 only: a hand cannot win on 0 or 10, so those keys were dead weight on the
+   pad and are gone. Kept in one place because the bead editor uses it too. */
+const PAD_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /**
- * One large pad per side (Banker, Player): name + running count, a 0-10 value
- * grid, and a plain colour strip along the bottom that records the hand with no
- * value. The third column is the bead plate + Tie button, not a third pad.
+ * One large pad per side (Banker, Player): name + running count, a 1-9 value
+ * grid, and the win strip along the bottom ("Banker Win" / "Player Win") that
+ * records the hand with no value. The third column is the bead plate + Tie
+ * button, not a third pad.
  */
 function buildPads() {
   const wrap = $('pads');
@@ -1824,7 +1842,8 @@ function buildPads() {
     });
     html += '</div>' +
       '<button class="pad-blank" type="button" data-o="' + p.o +
-        '" aria-label="' + p.name + ' with no value"><span>&ndash;</span></button>';
+        '" aria-label="Record a ' + p.name + ' win with no value">' +
+        '<span>' + p.name + ' Win</span></button>';
     pad.innerHTML = html;
     wrap.appendChild(pad);
   });
