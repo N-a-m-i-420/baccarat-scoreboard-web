@@ -1706,8 +1706,8 @@ function haptic() {
 }
 
 /**
- * Record a hand. `value` is the hand total (0-10) when the player tapped a
- * number button, or null when they tapped the plain strip at the bottom of the
+ * Record a hand. `value` is the hand total (1-9) when the player tapped a
+ * number button, or null when they tapped the win strip at the bottom of the
  * pad ("record the hand, no value"). Values are stored on the hand but never
  * touch the road engine — the roads only care about the winner.
  *

@@ -301,7 +301,7 @@ body {
   border-radius: 50%;
 }
 
-/* hand value (0-10), inside the big road ring - the bead plate cells are too
+/* hand value (1-9), inside the big road ring - the bead plate cells are too
    small on a full shoe to carry a legible digit */
 #bigroad .gc .cval {
   position: absolute;
