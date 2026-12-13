@@ -1596,6 +1596,8 @@ body {
 
 .shoe-row .sr-actions { flex-wrap: wrap; justify-content: flex-end; }
 .sr-slot { color: var(--gold); }
+/* the game date is always on the row, even after the table is named */
+.sr-date { color: #cfe3d3; font-weight: 600; }
 .mini-btn.slot-btn { padding: 5px 6px; min-width: 26px; color: #9db3a4; }
 .mini-btn.slot-btn.on { background: var(--gold); border-color: var(--gold); color: #2b2117; }
 
@@ -1626,4 +1628,16 @@ body {
 }
 .field input:focus { outline: none; border-color: var(--gold); }
 .field-row { display: flex; gap: 8px; }
+/* a game that is on none of the three tables is still editable from History */
+.details-note {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px dashed rgba(232, 201, 122, .45);
+  background: rgba(232, 201, 122, .08);
+  color: #e8dcc0;
+  font-size: clamp(9px, 1.8vh, 12px);
+  font-weight: 600;
+}
+.details-note[hidden] { display: none; }
 .details-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }

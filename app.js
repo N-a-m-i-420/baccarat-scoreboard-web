@@ -17,7 +17,7 @@ const APP_BUILD = 'dev';
 // Bumped with every shipped www/ change. Shown next to the APK build in the menu
 // so a phone still running an older cached shell is obvious instead of looking
 // like a bug that came back.
-const SHELL_REV = 'r14';
+const SHELL_REV = 'r15';
 
 const DEFAULT_SETTINGS = {
   sound: true,
@@ -299,10 +299,54 @@ function setMultiTable(on) {
   render();
 }
 
-/* ---------------- table details sheet ---------------- */
+/* ---------------- table details sheet ----------------
+   `slot` is the table the sheet was opened on (-1 when the game is on none of
+   the three tables) and `shoeId` is the game whose detail object is being
+   edited. Keeping the shoe id means a game that is not on a table can still be
+   named from History — before, that path flashed "All three tables are in use"
+   and the Edit button looked dead. */
 const DETAIL_FIELDS = ['name', 'loc', 'min', 'max', 'win', 'loss'];
 
-const details = { slot: -1 };
+const details = { slot: -1, shoeId: null };
+
+/** The game the details sheet is editing: the table's shoe, else the shoe. */
+function detailShoe() {
+  if (details.slot >= 0) {
+    const shoe = slotShoe(details.slot);
+    if (shoe) return shoe;
+  }
+  if (!details.shoeId) return null;
+  return state.shoes.find((s) => s.id === details.shoeId) || null;
+}
+
+/** The sheet header. #d-slot is the table number, or the game's label when it
+ *  is not on a table. It is rebuilt on every open because the two forms differ. */
+function fillDetailsHead(slot, shoe) {
+  const d = detailOf(shoe);
+  const title = $('d-title');
+  const label = d.name || fmtDate(shoe.startedAt) || 'this game';
+  if (title) {
+    title.innerHTML = slot >= 0
+      ? 'Table <b id="d-slot">' + (slot + 1) + '</b> Details'
+      : 'Game Details · <b id="d-slot">' + escapeHtml(label) + '</b>';
+  } else if ($('d-slot')) {
+    $('d-slot').textContent = slot >= 0 ? String(slot + 1) : label;
+  }
+  const note = $('d-note');
+  if (note) note.hidden = slot >= 0;
+}
+
+function fillDetailsFields(shoe, slot) {
+  const d = detailOf(shoe);
+  details.slot = (typeof slot === 'number' && slot >= 0) ? slot : -1;
+  details.shoeId = shoe.id;
+  fillDetailsHead(details.slot, shoe);
+  $('d-name').value = d.name || '';
+  $('d-loc').value = d.loc || '';
+  ['min', 'max', 'win', 'loss'].forEach((k) => {
+    $('d-' + k).value = (d[k] === 0 || d[k]) ? String(d[k]) : '';
+  });
+}
 
 function fillDetails(i) {
   const list = slots();
@@ -313,30 +357,35 @@ function fillDetails(i) {
     list[i] = shoe.id;
     saveState();
   }
-  details.slot = i;
-  const d = detailOf(slotShoe(i));
-  $('d-slot').textContent = String(i + 1);
-  $('d-name').value = d.name || '';
-  $('d-loc').value = d.loc || '';
-  ['min', 'max', 'win', 'loss'].forEach((k) => {
-    $('d-' + k).value = (d[k] === 0 || d[k]) ? String(d[k]) : '';
-  });
+  fillDetailsFields(slotShoe(i), i);
 }
 
 /**
  * Details sheet for a history row. The row's shoe goes onto its own table if it
  * has one, otherwise onto the first free table (swapping whatever was there).
+ * With all three tables taken it is edited in place instead — naming an archived
+ * game must never be blocked by the tables the owner happens to be playing.
  */
 function openDetailsForShoe(id) {
   const list = slots();
   let at = list.indexOf(id);
   if (at < 0) {
     at = list.indexOf(null);
-    if (at < 0) { flash('All three tables are in use'); return; }
-    list[at] = id;
-    saveState();
+    if (at >= 0) {
+      list[at] = id;
+      saveState();
+    }
   }
-  fillDetails(at);
+  const shoe = id ? state.shoes.find((s) => s.id === id) : null;
+  if (at >= 0) {
+    fillDetails(at);
+  } else if (shoe) {
+    fillDetailsFields(shoe, -1);
+  } else if (slotShoe(0)) {
+    fillDetails(0);
+  } else {
+    return;
+  }
   $('details').hidden = false;
 }
 
@@ -362,25 +411,26 @@ function readDetails() {
 }
 
 function saveDetails() {
-  const shoe = slotShoe(details.slot);
+  const shoe = detailShoe();
   if (!shoe) return;
   const d = readDetails();
   shoe.detail = Object.keys(d).length ? d : null;
   if (!shoe.detail) delete shoe.detail;
+  const where = details.slot >= 0 ? 'Table ' + (details.slot + 1) : 'Game details';
   saveState();
   closeDetails();
   renderHistory();
   renderMenuSlots();
   render();
-  flash('Table ' + (details.slot + 1) + ' saved');
+  flash(where + ' saved');
 }
 
 function clearDetails() {
-  const shoe = slotShoe(details.slot);
+  const shoe = detailShoe();
   if (!shoe) return;
   delete shoe.detail;
   saveState();
-  fillDetails(details.slot);
+  fillDetailsFields(shoe, details.slot);
   renderHistory();
   renderMenuSlots();
   render();
@@ -2580,9 +2630,12 @@ function renderHistory() {
 
     const row = document.createElement('div');
     row.className = 'shoe-row';
+    // the date is always shown: naming a table used to replace it, so the row
+    // lost the one thing that told two games apart
     row.innerHTML =
       '<div class="sr-main">' +
-        '<b>' + escapeHtml(d.name || fmtDate(shoe.startedAt)) +
+        '<b>' + (d.name ? escapeHtml(d.name) + ' · ' : '') +
+          '<span class="sr-date">' + escapeHtml(fmtDate(shoe.startedAt)) + '</span>' +
           (isActive ? ' · current' : '') +
           (at >= 0 ? ' · <span class="sr-slot">Table ' + (at + 1) + '</span>' : '') + '</b>' +
         '<small>' + tags.join(' · ') + '</small>' +
@@ -2600,6 +2653,13 @@ function renderHistory() {
     btn.addEventListener('click', () => {
       const id = btn.dataset.open;
       const at = slotOfShoe(id);
+      // with three tables in play a game that sits on none of them cannot be
+      // shown; say so instead of closing the sheet and changing nothing
+      if (state.settings.multiTable && at < 0) {
+        closeSheets();
+        flash('Not on a table — tap T1/T2/T3 to show this game');
+        return;
+      }
       state.activeId = id;
       if (state.settings.multiTable && at >= 0) state.settings.viewTable = at;
       saveState();
