@@ -222,13 +222,44 @@
     <div class="sheet-body">
       <button class="sheet-btn" id="m-new" type="button"><b>New Shoe</b><span>Archive this shoe and start game 1</span></button>
       <button class="sheet-btn" id="m-history" type="button"><b>History</b><span id="m-history-meta">No archived shoes</span></button>
+      <button class="sheet-btn" id="m-stats" type="button"><b>Statistics</b><span id="m-stats-meta">This game</span></button>
       <button class="sheet-btn toggle" id="m-sound" type="button"><b>Sound</b><span id="m-sound-state">On</span></button>
       <button class="sheet-btn toggle" id="m-haptics" type="button"><b>Haptics</b><span id="m-haptics-state">On</span></button>
       <button class="sheet-btn toggle" id="m-multi" type="button"><b>Multi Table</b><span id="m-multi-state">Off</span></button>
       <div class="table-slot-list" id="m-tables" hidden></div>
+      <button class="sheet-btn toggle" id="m-pro" type="button"><b>Pro Mode</b><span id="m-pro-state">Off</span></button>
       <button class="sheet-btn toggle" id="m-invert" type="button"><b>Invert Colours</b><span id="m-invert-state">Off</span></button>
+
+      <!-- bead plate display style: each chip is a real plate cell, so the
+           swatch shows exactly what the plate will look like -->
+      <div class="bead-style-block">
+        <div class="bead-style-head"><b>Bead Style</b><span id="m-bead-style-state">Solid</span></div>
+        <div class="bead-style-opts" id="m-bead-style" role="group" aria-label="Bead plate style">
+          <button class="bead-style-opt" type="button" data-style="solid" aria-pressed="true">
+            <span class="bs-prev"><i class="mk bmark b bs-solid"></i></span><span class="bs-lbl">Solid</span>
+          </button>
+          <button class="bead-style-opt" type="button" data-style="ring" aria-pressed="false">
+            <span class="bs-prev"><i class="mk bmark b bs-ring"></i></span><span class="bs-lbl">Empty</span>
+          </button>
+          <button class="bead-style-opt" type="button" data-style="letter" aria-pressed="false">
+            <span class="bs-prev"><i class="mk bmark b bs-letter"></i></span><span class="bs-lbl">Letter</span>
+          </button>
+          <button class="bead-style-opt" type="button" data-style="cjk" aria-pressed="false">
+            <span class="bs-prev"><i class="mk bmark b bs-cjk"></i></span><span class="bs-lbl">Chinese</span>
+          </button>
+        </div>
+      </div>
+
       <div class="build-line">Version <b id="m-build">dev</b></div>
     </div>
+  </div>
+</div>
+
+<!-- ============ GAME STATISTICS ============ -->
+<div id="stats-sheet" class="sheet-wrap" hidden>
+  <div class="sheet wide">
+    <header class="sheet-head"><h3 id="sx-title">Statistics</h3><button class="btn ghost" id="sx-close" type="button">Close</button></header>
+    <div class="sheet-body" id="sx-body"></div>
   </div>
 </div>
 

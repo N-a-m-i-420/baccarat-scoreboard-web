@@ -17,7 +17,7 @@ const APP_BUILD = 'dev';
 // Bumped with every shipped www/ change. Shown next to the APK build in the menu
 // so a phone still running an older cached shell is obvious instead of looking
 // like a bug that came back.
-const SHELL_REV = 'r15';
+const SHELL_REV = 'r19';
 
 const DEFAULT_SETTINGS = {
   sound: true,
@@ -30,17 +30,164 @@ const DEFAULT_SETTINGS = {
   viewTable: 0,
   // invert: swap the Banker/Player colours everywhere (red for player, blue for
   // banker), for owners who read the table the other way round
-  invert: false
+  invert: false,
+  // bead plate look: 'solid' | 'ring' | 'letter' | 'cjk' (see BEAD_STYLES).
+  // Only the paint of a bead changes — its size and slot never do, so the plate
+  // keeps the same geometry whichever style is picked.
+  beadStyle: 'solid',
+  // pro mode: enter every card dealt to Banker and Player; the hand's points,
+  // winner, pairs and naturals are worked out from the cards as they are added
+  // (see dealState) and the bead plate + big road fill themselves in.
+  proMode: false
 };
 const TABLE_COUNT = 3;
+
+/**
+ * Bead plate display styles. The owner asked for the filled circle plus three
+ * alternatives: a hollow circle, a filled circle carrying the English letter,
+ * and a hollow circle carrying the traditional character (莊 / 閒 / 和 — the
+ * glyphs come from an embedded subset, see styles.css, so they cannot fall back
+ * to tofu boxes on a device without a CJK face).
+ */
+const BEAD_STYLES = [
+  { key: 'solid', label: 'Solid', hint: 'Filled circle' },
+  { key: 'ring', label: 'Empty', hint: 'Hollow circle' },
+  { key: 'letter', label: 'Letter', hint: 'Filled circle with B / P / T' },
+  { key: 'cjk', label: 'Chinese', hint: 'Hollow circle with the traditional character' }
+];
+const BEAD_STYLE_KEYS = BEAD_STYLES.map((s) => s.key);
+
+/** The style in force, always one of BEAD_STYLE_KEYS. */
+function beadStyle() {
+  const want = state && state.settings ? state.settings.beadStyle : 'solid';
+  return BEAD_STYLE_KEYS.indexOf(want) >= 0 ? want : 'solid';
+}
+
+function beadStyleLabel() {
+  const hit = BEAD_STYLES.find((s) => s.key === beadStyle());
+  return hit ? hit.label : 'Solid';
+}
 
 let state = loadState();
 const ui = {
   mods: { bp: false, pp: false, nat: false },
+  // pro mode: the suit picked for each side's next card, and the cards already
+  // dealt into the hand being entered. Both sides clear as soon as the hand is
+  // settled (dealState says no more cards can follow).
+  suit: { B: 'S', P: 'S' },
+  deal: { B: [], P: [] },
   toastTimer: null,
   audio: null,
   clips: {}
 };
+
+/* ---------------- pro mode: cards ---------------- */
+
+function proMode() {
+  return !!(state && state.settings && state.settings.proMode);
+}
+
+/** The four suits, in the order the pads draw them. */
+const SUITS = [
+  { key: 'S', glyph: '\u2660', name: 'Spades', red: false },
+  { key: 'H', glyph: '\u2665', name: 'Hearts', red: true },
+  { key: 'D', glyph: '\u2666', name: 'Diamonds', red: true },
+  { key: 'C', glyph: '\u2663', name: 'Clubs', red: false }
+];
+const SUIT_KEYS = SUITS.map((s) => s.key);
+const SUIT_BY_KEY = {};
+SUITS.forEach((s) => { SUIT_BY_KEY[s.key] = s; });
+
+/** Ranks in pad order. Baccarat points: A=1, 2-9 face value, 10/J/Q/K=0. */
+const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const RANK_VALUE = {
+  A: 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9,
+  '10': 0, J: 0, Q: 0, K: 0
+};
+const FACE_RANKS = ['10', 'J', 'Q', 'K'];
+
+function rankValue(r) { return RANK_VALUE[r] || 0; }
+
+/** A baccarat total: the card points summed, tens dropped (mod 10). */
+function cardsTotal(cards) {
+  let n = 0;
+  (cards || []).forEach((c) => { n += rankValue(c && c.r); });
+  return n % 10;
+}
+
+/**
+ * Pair rule (any pair): the first two cards of a side share a rank, and the
+ * ten-valued cards 10/J/Q/K count as one rank — a 10 and a K is a pair, the way
+ * most tables pay it. A natural is 8 or 9 on the first two cards only.
+ */
+function rankGroup(r) { return FACE_RANKS.indexOf(r) >= 0 ? '10' : r; }
+
+function isPair(cards) {
+  if (!cards || cards.length < 2) return false;
+  return rankGroup(cards[0].r) === rankGroup(cards[1].r);
+}
+
+/** Banker's third-card tableau. playerThird is the player's 3rd card (or null if the player stood). */
+function bankerMustDraw(bTotal, playerThirdRank) {
+  if (playerThirdRank === null || playerThirdRank === undefined) return bTotal <= 5;
+  const t = rankValue(playerThirdRank);
+  if (bTotal <= 2) return true;
+  if (bTotal === 3) return t !== 8;
+  if (bTotal === 4) return t >= 2 && t <= 7;
+  if (bTotal === 5) return t >= 2 && t <= 7;
+  if (bTotal === 6) return t === 6 || t === 7;
+  return false;
+}
+
+/**
+ * Work out where a hand stands from the cards entered so far. `done` turns true
+ * the moment the baccarat drawing rules say no further card can be dealt (a
+ * natural on two cards, a stood player whose banker stands, a third card that
+ * ends the hand), which is what makes the entry commit itself as soon as the
+ * last card of the hand lands. Points, pair and natural flags are reported at
+ * every step so the entry sheet can show them after each card.
+ */
+function dealState(bCards, pCards) {
+  const b = bCards || [];
+  const p = pCards || [];
+  const out = {
+    b: b, p: p,
+    bTotal: cardsTotal(b), pTotal: cardsTotal(p),
+    bp: isPair(b), pp: isPair(p),
+    natB: b.length === 2 && cardsTotal(b) >= 8,
+    natP: p.length === 2 && cardsTotal(p) >= 8,
+    done: false, o: null, value: null
+  };
+  out.nat = out.natB || out.natP;
+  if (!b.length || !p.length) return out;
+  if (b.length < 2 || p.length < 2) return out;
+
+  if (out.natB || out.natP) {
+    out.done = true;
+  } else if (p.length === 2) {
+    // player still on two cards: stands on 6-7, so only the banker can be waiting
+    if (out.pTotal >= 6) {
+      if (b.length >= 3 || out.bTotal >= 6) out.done = true;
+    }
+    // player total 0-5: the player must draw, so the hand is not over
+  } else if (b.length === 2) {
+    // player has drawn; banker stands or takes a third per the tableau
+    if (!bankerMustDraw(out.bTotal, p[2].r)) out.done = true;
+  } else {
+    out.done = true;                 // three cards each (or more), hand is over
+  }
+  if (b.length > 3 || p.length > 3) out.done = true;
+  if (!out.done) return out;
+
+  out.o = out.bTotal > out.pTotal ? 'B' : out.pTotal > out.bTotal ? 'P' : 'T';
+  // the big road digit is the winning (or tied) hand's total
+  out.value = out.o === 'P' ? out.pTotal : out.bTotal;
+  return out;
+}
+
+function clearDeal() {
+  ui.deal = { B: [], P: [] };
+}
 
 /* ---------------- persistence ---------------- */
 
@@ -63,6 +210,9 @@ function loadState() {
     st.tableSlots = st.tableSlots.slice(0, TABLE_COUNT).map((id) => (ids.indexOf(id) >= 0 ? id : null));
     st.multiTable = !!st.multiTable;
     st.viewTable = Math.min(TABLE_COUNT - 1, Math.max(0, Number(st.viewTable) || 0));
+    // an older save (or a hand-edited one) may not know the style at all
+    if (BEAD_STYLE_KEYS.indexOf(st.beadStyle) < 0) st.beadStyle = 'solid';
+    st.proMode = !!st.proMode;
     return parsed;
   } catch (err) {
     return defaultState();
@@ -251,6 +401,11 @@ function syncActive() {
 
 function setViewTable(i) {
   state.settings.viewTable = Math.min(maxTables() - 1, Math.max(0, i | 0));
+  // a bead picked for the next hand belongs to the plate that was on screen;
+  // carrying that index onto another table is what put a hand six slots into an
+  // empty table's first bead
+  entryBead.sel = -1;
+  clearDeal();
   syncActive();
   saveState();
   render();
@@ -284,6 +439,8 @@ function assignSlot(i, id) {
 
 function setMultiTable(on) {
   state.settings.multiTable = !!on;
+  entryBead.sel = -1;
+  clearDeal();
   if (!on) {
     state.settings.viewTable = 0;
     syncActive();
@@ -485,10 +642,13 @@ function tieSlashes(n) {
 }
 
 /* Cell contents live in one place so the board and the enlarged card draw the
-   identical marks. */
+   identical marks. The bead plate carries its display style as a class on the
+   mark itself (`bs-solid` / `bs-ring` / `bs-letter` / `bs-cjk`), so the paint
+   follows the setting without a second render path — and the settings menu can
+   preview every style at once by writing the class it wants. */
 function beadInner(hand) {
   if (!hand) return '';
-  let inner = `<span class="mk ${hand.o.toLowerCase()}"></span>`;
+  let inner = `<span class="mk bmark ${hand.o.toLowerCase()} bs-${beadStyle()}"></span>`;
   if (hand.bp) inner += '<i class="corner bp"></i>';
   if (hand.pp) inner += '<i class="corner pp"></i>';
   if (hand.nat) inner += '<i class="corner nat"></i>';
@@ -550,6 +710,12 @@ const MIN_BIG_CELL = 22;
 const MAX_BIG_CELL = 72;
 const TARGET_BIG_COLS = 20;
 const MIN_PRED_H = 66;   // the predictor needs room for 3 mark rows + headers
+/* Bead plate floor. A long shoe used to keep shrinking the cell (down to 6 px,
+   where a bead is ~4 px and the ring/distortion stops reading as a circle) and
+   the panel's height shrank with it. Now the cell bottoms out here and the
+   plate pans sideways to the newest column, so bead size and plate height stay
+   the same for the whole shoe. */
+const BEAD_CELL_MIN = 16;
 
 function headHeight(id) {
   const panel = $(id);
@@ -587,14 +753,14 @@ function layoutBoard(hands, road, lays, t, beads) {
   const derCols = Math.max(derContent + 1, Math.ceil(derW / miniCell));
 
   // bead plate: 6 rows, as many columns as the shoe needs, never taller than the
-  // rail minus a usable predictor
+  // rail minus a usable predictor. The width fit is floored at BEAD_CELL_MIN
+  // (the plate scrolls instead of shrinking); the height cap still wins on a
+  // short screen so the predictor keeps its room.
   const beadSlots = Math.max(beads || 0, hands.length);
   const beadNeeded = Math.max(1, Math.ceil(beadSlots / ROWS));
-  const beadCell = Math.max(6, Math.min(
-    Math.floor((bigH - GAP - hBead - MIN_PRED_H) / 6),
-    Math.floor(beadW / beadNeeded),
-    44
-  ));
+  const beadHeightCap = Math.floor((bigH - GAP - hBead - MIN_PRED_H) / 6);
+  const beadWidthFit = Math.max(BEAD_CELL_MIN, Math.floor(beadW / beadNeeded));
+  const beadCell = Math.max(6, Math.min(beadHeightCap, beadWidthFit, 44));
   const beadCols = Math.max(beadNeeded, Math.floor(beadW / beadCell));
 
   const beadH = hBead + beadCell * 6 + 2;
@@ -615,7 +781,7 @@ function layoutBoard(hands, road, lays, t, beads) {
   return {
     bigH,
     big: { cell: bigCell, cols: Math.max(road.colCount + 1, Math.ceil(bigW / bigCell)) },
-    bead: { cell: beadCell, cols: beadCols, rows: ROWS },
+    bead: { cell: beadCell, cols: beadCols, rows: ROWS, content: beadNeeded },
     mini: { cell: miniCell, cols: derCols }
   };
 }
@@ -781,6 +947,7 @@ function render(opts = {}) {
   renderInvertBtn();
 
   requestAnimationFrame(() => {
+    scrollToEnd(tid('bead-scroll', t), lay.bead.cell, lay.bead.content);
     scrollToEnd(tid('big-scroll', t), lay.big.cell, road.columns.length);
     scrollToEnd('big2-scroll', trendLay.cell, trendLay.content);
     scrollToEnd(tid('beb-scroll', t), lay.mini.cell, lays.beb.colCount);
@@ -807,7 +974,14 @@ function renderEntryState(stats) {
   $('e-game').textContent = stats.total + 1;
   $('o-b').textContent = stats.B;
   $('o-p').textContent = stats.P;
-  $('e-preview').textContent = 'Next hand: ' + previewLabel();
+  const pro = proMode();
+  $('entry').classList.toggle('pro', pro);
+  if (pro) {
+    $('e-preview').textContent = proStatusText();
+    renderProDeal();
+  } else {
+    $('e-preview').textContent = 'Next hand: ' + previewLabel();
+  }
   document.querySelectorAll('.mod').forEach((btn) => {
     btn.setAttribute('aria-pressed', ui.mods[btn.dataset.mod] ? 'true' : 'false');
   });
@@ -827,6 +1001,63 @@ function renderEntryState(stats) {
   }
 
   if (!$('entry').hidden) renderEntryPlate(shoe, stats);
+}
+
+/** One-line points readout for the pro-mode strip, updated after every card. */
+function proStatusText() {
+  const st = dealState(ui.deal.B, ui.deal.P);
+  let out = 'Banker ' + (st.b.length ? st.bTotal + ' pts' : '—') +
+    '   Player ' + (st.p.length ? st.pTotal + ' pts' : '—');
+  if (st.b.length || st.p.length) {
+    const tags = [];
+    if (st.bp) tags.push('B pair');
+    if (st.pp) tags.push('P pair');
+    if (st.natB || st.natP) tags.push('natural');
+    if (st.b.length && st.p.length) {
+      tags.push(st.bTotal > st.pTotal ? 'Banker leads'
+        : st.pTotal > st.bTotal ? 'Player leads' : 'tied');
+    }
+    if (tags.length) out += ' · ' + tags.join(' · ');
+  }
+  return out;
+}
+
+/** The cards already dealt into the hand being entered, per side. */
+function renderProDeal() {
+  PADS.forEach((p) => {
+    const box = $('e-cards-' + p.cls);
+    if (!box) return;
+    const cards = ui.deal[p.o];
+    box.innerHTML = '';
+    if (!cards.length) {
+      const hint = document.createElement('span');
+      hint.className = 'e-hint';
+      hint.textContent = 'Pick a suit, then a card';
+      box.appendChild(hint);
+    } else {
+      cards.forEach((c) => {
+        const suit = SUIT_BY_KEY[c.s];
+        const el = document.createElement('span');
+        el.className = 'e-card' + (suit && suit.red ? ' red' : '');
+        el.textContent = (suit ? suit.glyph : '') + c.r;
+        box.appendChild(el);
+      });
+      const pts = document.createElement('b');
+      pts.className = 'e-pts';
+      pts.textContent = cardsTotal(cards) + ' pts';
+      box.appendChild(pts);
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'card-back';
+      back.dataset.o = p.o;
+      back.setAttribute('aria-label', 'Remove last ' + p.name + ' card');
+      back.textContent = '×';
+      box.appendChild(back);
+    }
+    document.querySelectorAll('.card-suit[data-o="' + p.o + '"]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', btn.dataset.s === ui.suit[p.o] ? 'true' : 'false');
+    });
+  });
 }
 
 /**
@@ -1766,7 +1997,6 @@ function haptic() {
  * plate's tail (a bead that was deleted) is filled, not skipped.
  */
 function addHand(outcome, value, slot) {
-  const shoe = entryShoe();
   const hand = {
     o: outcome,
     bp: ui.mods.bp ? 1 : 0,
@@ -1776,22 +2006,96 @@ function addHand(outcome, value, slot) {
   const v = Number(value);
   if (value !== null && value !== undefined && v >= 0 && v <= 10) hand.v = v;
 
+  if (proMode()) clearDeal();
+  ui.mods = { bp: false, pp: false, nat: false };
+  recordHand(hand, slot);
+  playClip(outcome);
+  haptic();
+  render({ flash: outcome });
+}
+
+/**
+ * Put a finished hand on the plate. `slot` is an explicitly tapped bead slot;
+ * otherwise the picked slot, otherwise the first hole. Shared by the pads and
+ * the pro-mode card entry, so both honour the same rules (see addHand's note).
+ */
+function recordHand(hand, slot) {
+  const shoe = entryShoe();
   const n = beadsOf(shoe);
   const picked = (typeof slot === 'number') ? slot : entryBead.sel;
   // Honour an explicitly tapped slot (that is the whole point of tapping a blank
   // bead). With no slot picked, fall back to the first hole on the plate, not to
   // the appended index — a hole left by a delete or an undo is where the next
   // hand goes, and writing past it is what made hands appear to skip the gap.
-  const at = (picked >= 0 && !shoe.hands[picked]) ? picked : nextBeadIndex(shoe);
+  //
+  // A picked slot also has to belong to THIS plate. entryBead.sel outlives the
+  // shoe it was set on, so a bead deleted on table 1 (or in the shoe that just
+  // got archived) used to drag the first hand of a brand new shoe to that same
+  // index: New Shoe, one Banker win, and the plate opened on two columns of grey
+  // holes with the hand at the bottom right. Anything outside the plate is
+  // dropped and the hand goes where it belongs instead.
+  const inPlate = picked >= 0 && picked <= n && !shoe.hands[picked];
+  const at = inPlate ? picked : nextBeadIndex(shoe);
   setBeadAt(shoe, at, hand);
   entryBead.sel = -1;
-
-
-  ui.mods = { bp: false, pp: false, nat: false };
   saveState();
-  playClip(outcome);
+  return at;
+}
+
+/* ---------------- pro mode: card entry ---------------- */
+
+/**
+ * Add one card to a side. The table's cards are entered as they are dealt;
+ * after every card the standing (points, pairs, naturals, who leads) is
+ * recomputed, and the moment the drawing rules say the hand cannot take another
+ * card it is written to the plate and big road and the deal resets for the next
+ * hand. That auto-settle is what "after adding each card, auto calculate"
+ * needs — nothing else has to be tapped.
+ */
+function addCard(side, rank) {
+  if (!proMode() || (side !== 'B' && side !== 'P')) return;
+  if (RANKS.indexOf(rank) < 0) return;
+  const suit = SUIT_KEYS.indexOf(ui.suit[side]) >= 0 ? ui.suit[side] : 'S';
+  if (ui.deal[side].length >= 4) { flash('That side already has 4 cards'); return; }
+  ui.deal[side].push({ r: rank, s: suit });
+
+  const st = dealState(ui.deal.B, ui.deal.P);
+  if (!st.done) {
+    haptic();
+    renderEntryState(computeStats(liveHands(viewShoe())));
+    return;
+  }
+
+  const hand = {
+    o: st.o,
+    bp: st.bp ? 1 : 0,
+    pp: st.pp ? 1 : 0,
+    nat: st.nat ? 1 : 0,
+    v: st.value,
+    cards: {
+      b: ui.deal.B.map((c) => ({ r: c.r, s: c.s })),
+      p: ui.deal.P.map((c) => ({ r: c.r, s: c.s }))
+    }
+  };
+  clearDeal();
+  recordHand(hand);
+  playClip(hand.o);
   haptic();
-  render({ flash: outcome });
+  const bits = [HAND_NAMES[hand.o] + ' ' + hand.v + ' pts'];
+  if (hand.bp) bits.push('B pair');
+  if (hand.pp) bits.push('P pair');
+  if (hand.nat) bits.push('natural');
+  flash(bits.join(' · '));
+  render({ flash: hand.o });
+}
+
+/** Take back the last card entered for a side (before the hand settles). */
+function removeCard(side) {
+  const list = ui.deal[side];
+  if (!list || !list.length) return;
+  list.pop();
+  haptic();
+  renderEntryState(computeStats(liveHands(viewShoe())));
 }
 
 function undo() {
@@ -1806,6 +2110,7 @@ function undo() {
   // a stale sel pointed past the holes undo left behind and made the next hand
   // land several slots down the plate, skipping the gap it should have filled
   entryBead.sel = -1;
+  clearDeal();
   saveState();
   haptic();
   render();
@@ -1817,6 +2122,10 @@ function undo() {
  * table off it archives the current shoe exactly as before.
  */
 function newShoe() {
+  // a fresh plate starts empty: any bead picked for the next hand belonged to
+  // the shoe being archived
+  entryBead.sel = -1;
+  clearDeal();
   if (state.settings.multiTable) {
     const i = viewIndex();
     const current = slotShoe(i);
@@ -1876,6 +2185,7 @@ const PAD_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 function buildPads() {
   const wrap = $('pads');
   wrap.innerHTML = '';
+  if (proMode()) { buildProPads(wrap); return; }
   PADS.forEach((p) => {
     const pad = document.createElement('section');
     pad.className = 'pad pad-' + p.cls;
@@ -1899,10 +2209,62 @@ function buildPads() {
   });
 }
 
+/**
+ * Pro-mode pads: each side gets its card buttons — four suits (pick the suit,
+ * then tap the rank) and A..K — plus the same "Banker Win" / "Player Win" strip
+ * for a hand the owner only knows the winner of. There is no value grid: the
+ * points are computed from the cards, so the 1-9 keys would be meaningless.
+ */
+function buildProPads(wrap) {
+  PADS.forEach((p) => {
+    const pad = document.createElement('section');
+    pad.className = 'pad pad-' + p.cls + ' pad-pro';
+    pad.dataset.o = p.o;
+    let suits = '';
+    SUITS.forEach((s) => {
+      suits += '<button class="card-suit' + (s.red ? ' red' : '') + '" type="button" data-o="' + p.o +
+        '" data-s="' + s.key + '" aria-pressed="' + (ui.suit[p.o] === s.key ? 'true' : 'false') +
+        '" aria-label="' + p.name + ' suit ' + s.name + '">' + s.glyph + '</button>';
+    });
+    let ranks = '';
+    RANKS.forEach((r) => {
+      ranks += '<button class="card-rank" type="button" data-o="' + p.o + '" data-r="' + r +
+        '" aria-label="' + p.name + ' card ' + r + '">' + r + '</button>';
+    });
+    pad.innerHTML =
+      '<header class="pad-head">' +
+        '<span class="pad-name">' + p.name + '</span>' +
+        '<b class="pad-count" id="o-' + p.cls + '">0</b>' +
+      '</header>' +
+      '<div class="pad-cards" id="e-cards-' + p.cls + '"></div>' +
+      '<div class="pad-suits" role="group" aria-label="' + p.name + ' suit">' + suits + '</div>' +
+      '<div class="pad-ranks" role="group" aria-label="' + p.name + ' card">' + ranks + '</div>' +
+      '<button class="pad-blank" type="button" data-o="' + p.o +
+        '" aria-label="Record a ' + p.name + ' win without cards">' +
+        '<span>' + p.name + ' Win</span></button>';
+    wrap.appendChild(pad);
+  });
+}
+
+/** Pro mode: switch the pads between card entry and the 1-9 value grid. */
+function setProMode(on) {
+  state.settings.proMode = !!on;
+  clearDeal();
+  ui.mods = { bp: false, pp: false, nat: false };
+  saveState();
+  buildPads();
+  updateMenuLabels();
+  render();
+  if (!$('entry').hidden) renderEntryState(computeStats(liveHands(viewShoe())));
+  flash(on ? 'Pro mode on · enter every card' : 'Pro mode off');
+  haptic();
+}
+
 /* ---------------- entry overlay ---------------- */
 
 function openEntry() {
   ui.mods = { bp: false, pp: false, nat: false };
+  clearDeal();
   $('entry').hidden = false;
   // Render from the VIEW shoe, never the write shoe: entryShoe() mints a game
   // for an empty table, and minting here meant merely opening the sheet gave
@@ -1913,6 +2275,7 @@ function openEntry() {
 
 function closeEntry() {
   $('entry').hidden = true;
+  clearDeal();
   render();
 }
 
@@ -2344,16 +2707,50 @@ function updateStrip() {
   }
 }
 
+/**
+ * Put a scanned plate on a table of its own. Importing used to append the beads
+ * to the table on screen, which mixed a photo into a game in progress; the
+ * scanned hands now always start a fresh game and the view follows it.
+ *
+ * With multi table on the new game takes an empty table (never the one that is
+ * showing), or — when all three hold a game — the next table round, whose game
+ * stays in History. With multi table off the fresh game becomes the active shoe
+ * and the previous game is archived exactly like New Shoe.
+ */
 function importScan() {
   const seq = scanSequence();
   if (!seq.length) return;
-  const shoe = entryShoe();
+  entryBead.sel = -1;
+  clearDeal();
+  const shoe = makeShoe();
   seq.forEach((hand) => shoe.hands.push({ o: hand.o }));
+  beadsOf(shoe);
+  state.shoes.unshift(shoe);
+
+  let where = '';
+  if (state.settings.multiTable) {
+    const here = viewIndex();
+    let slot = -1;
+    // prefer a table that holds no game at all, starting next to the shown one
+    for (let k = 1; k <= TABLE_COUNT; k += 1) {
+      const i = (here + k) % TABLE_COUNT;
+      if (!slotShoe(i)) { slot = i; break; }
+    }
+    // every table is busy: the next one round takes it (its game stays in History)
+    if (slot < 0) slot = nextTableIndex();
+    slots()[slot] = shoe.id;
+    state.settings.viewTable = slot;
+    state.activeId = shoe.id;
+    where = tableLabel(slot);
+  } else {
+    state.activeId = shoe.id;
+  }
+  trimShoes();
   saveState();
   const n = seq.length;
   closeScan();
   render();
-  flash('Imported ' + n + ' hands');
+  flash('Imported ' + n + ' hands · ' + (where || 'new game'));
 }
 
 /* ---------------- scan wiring ---------------- */
@@ -2472,14 +2869,29 @@ function bindScan() {
 
 /* ---------------- sheets ---------------- */
 
-function openMenu() { updateMenuLabels(); $('menu').hidden = false; }
-function openHistory() { renderHistory(); $('history').hidden = false; }
-function closeSheets() { $('menu').hidden = true; $('history').hidden = true; $('details').hidden = true; }
+function openMenu() { $('toast').hidden = true; updateMenuLabels(); $('menu').hidden = false; }
+function openHistory() { $('toast').hidden = true; renderHistory(); $('history').hidden = false; }
+function closeSheets() {
+  $('menu').hidden = true;
+  $('history').hidden = true;
+  $('details').hidden = true;
+  $('stats-sheet').hidden = true;
+}
 
 function updateMenuLabels() {
   $('m-sound-state').textContent = state.settings.sound ? 'On' : 'Off';
   $('m-haptics-state').textContent = state.settings.haptics ? 'On' : 'Off';
   $('m-invert-state').textContent = state.settings.invert ? 'On' : 'Off';
+  $('m-pro-state').textContent = proMode() ? 'On' : 'Off';
+  const cur = computeStats(liveHands(viewShoe())).total;
+  $('m-stats-meta').textContent = cur ? cur + ' hand' + (cur === 1 ? '' : 's') + ' · this game' : 'This game';
+  $('m-bead-style-state').textContent = beadStyleLabel();
+  const style = beadStyle();
+  document.querySelectorAll('#m-bead-style [data-style]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', btn.dataset.style === style ? 'true' : 'false');
+    const hit = BEAD_STYLES.find((s) => s.key === btn.dataset.style);
+    if (hit) btn.title = hit.hint;
+  });
   $('m-build').textContent = APP_BUILD + ' · shell ' + SHELL_REV +
     (window.__NATIVE__ ? ' · app' : ' · browser');
   const archived = state.shoes.filter((s) => s.id !== state.activeId && s.hands.length);
@@ -2580,6 +2992,22 @@ function setInvert(on) {
   document.documentElement.classList.toggle('invert', state.settings.invert);
   saveState();
   render();
+  haptic();
+}
+
+/**
+ * Bead plate style. Only the mark's paint changes, so every plate has to be
+ * repainted: the scoreboard bead plate, the plate inside the entry sheet (which
+ * is already open when the owner tries a style) and the enlarged bead card.
+ */
+function setBeadStyle(key) {
+  if (BEAD_STYLE_KEYS.indexOf(key) < 0 || key === beadStyle()) return;
+  state.settings.beadStyle = key;
+  saveState();
+  render();
+  if (!$('entry').hidden) renderEntryState(computeStats(liveHands(viewShoe())));
+  if (zoom.open) renderZoom();
+  updateMenuLabels();
   haptic();
 }
 
@@ -2694,6 +3122,136 @@ function renderHistory() {
   });
 }
 
+/* ---------------- statistics screen ----------------
+   One screen for the game on the board, in both input modes. The hand counts,
+   pair/natural counts and the "hands since…" streaks come from the hand flags
+   every hand carries (pro mode fills the same flags from the cards); the card
+   and suit counts come from the cards stored by pro mode, so they are only
+   shown as a matrix when at least one hand has card data. */
+
+/** Hands played since the last hand matching pred: 0 = the last hand, null = never. */
+function handsSince(hands, pred) {
+  for (let i = hands.length - 1; i >= 0; i -= 1) {
+    if (pred(hands[i])) return hands.length - 1 - i;
+  }
+  return null;
+}
+
+function cardStats(hands) {
+  const rank = {};
+  RANKS.forEach((r) => { rank[r] = 0; });
+  const suit = {};
+  SUIT_KEYS.forEach((s) => { suit[s] = 0; });
+  const cell = {};
+  SUITS.forEach((s) => {
+    cell[s.key] = {};
+    RANKS.forEach((r) => { cell[s.key][r] = 0; });
+  });
+  let total = 0;
+  let withCards = 0;
+  let bCards = 0;
+  let pCards = 0;
+  (hands || []).forEach((h) => {
+    if (!h || !h.cards) return;
+    const b = h.cards.b || [];
+    const p = h.cards.p || [];
+    if (!b.length && !p.length) return;
+    withCards += 1;
+    b.concat(p).forEach((c) => {
+      if (!c || RANKS.indexOf(c.r) < 0 || SUIT_KEYS.indexOf(c.s) < 0) return;
+      rank[c.r] += 1;
+      suit[c.s] += 1;
+      cell[c.s][c.r] += 1;
+      total += 1;
+    });
+    bCards += b.length;
+    pCards += p.length;
+  });
+  return { rank: rank, suit: suit, cell: cell, total: total, withCards: withCards, bCards: bCards, pCards: pCards };
+}
+
+function statPct(n, total) {
+  if (!total) return '—';
+  return (Math.round((n / total) * 1000) / 10).toFixed(1) + '%';
+}
+
+function statCell(label, value, sub) {
+  return '<div class="sx-cell"><span>' + escapeHtml(label) + '</span><b>' + escapeHtml(String(value)) + '</b>' +
+    (sub ? '<em>' + escapeHtml(String(sub)) + '</em>' : '') + '</div>';
+}
+
+function renderStatsSheet() {
+  const shoe = viewShoe();
+  const hands = liveHands(shoe);
+  const st = computeStats(hands);
+  const cs = cardStats(hands);
+  const d = detailOf(shoe);
+  const where = d.name || (state.settings.multiTable ? tableLabel(viewIndex()) : 'Current game');
+  $('sx-title').textContent = 'Statistics · ' + where;
+
+  const since = {
+    bp: handsSince(hands, (h) => h.bp),
+    pp: handsSince(hands, (h) => h.pp),
+    tie: handsSince(hands, (h) => h.o === 'T'),
+    nat: handsSince(hands, (h) => h.nat)
+  };
+  const sinceCell = (label, n) => statCell(label, n === null ? '—' : n,
+    n === null ? 'none yet' : (n === 1 ? 'hand ago' : 'hands ago'));
+
+  let html = '';
+  if (!hands.length) {
+    html += '<p class="sx-note">No hands recorded yet — the statistics fill in as the game is played.</p>';
+  }
+  html +=
+    '<section class="sx-sec"><h4>Hands</h4><div class="sx-grid">' +
+      statCell('Hands played', st.total) +
+      statCell('Banker wins', st.B, statPct(st.B, st.total)) +
+      statCell('Player wins', st.P, statPct(st.P, st.total)) +
+      statCell('Ties', st.T, statPct(st.T, st.total)) +
+      statCell('Banker pairs', st.bp, statPct(st.bp, st.total)) +
+      statCell('Player pairs', st.pp, statPct(st.pp, st.total)) +
+      statCell('Naturals', st.nat, statPct(st.nat, st.total)) +
+    '</div></section>' +
+    '<section class="sx-sec"><h4>Hands since the last</h4><div class="sx-grid">' +
+      sinceCell('Banker Pair', since.bp) +
+      sinceCell('Player Pair', since.pp) +
+      sinceCell('Tie', since.tie) +
+      sinceCell('Natural', since.nat) +
+    '</div></section>' +
+    '<section class="sx-sec"><h4>Cards</h4>';
+  if (!cs.total) {
+    html += '<p class="sx-note">No card data yet. Turn on <b>Pro Mode</b> and enter the cards dealt to count ' +
+      'every rank and suit — wins, pairs, naturals and the streaks above work in both modes.</p>';
+  } else {
+    html += '<p class="sx-note">' + cs.total + ' cards from ' + cs.withCards + ' of ' + st.total +
+      ' hands · Banker ' + cs.bCards + ' / Player ' + cs.pCards + ' · ' +
+      SUITS.map((s) => '<span class="' + (s.red ? 'sx-red' : '') + '">' + s.glyph + '</span> ' + cs.suit[s.key]).join(' · ') +
+      '</p>';
+    html += '<div class="sx-cards-wrap"><table class="sx-cards"><thead><tr><th></th>' +
+      RANKS.map((r) => '<th>' + r + '</th>').join('') + '<th>Total</th></tr></thead><tbody>';
+    SUITS.forEach((s) => {
+      const subtotal = RANKS.reduce((n, r) => n + cs.cell[s.key][r], 0);
+      html += '<tr><th class="' + (s.red ? 'sx-red' : '') + '" title="' + s.name + '">' + s.glyph + '</th>' +
+        RANKS.map((r) => {
+          const n = cs.cell[s.key][r];
+          return '<td' + (n ? '' : ' class="zero"') + '>' + n + '</td>';
+        }).join('') +
+        '<td class="sx-tot">' + subtotal + '</td></tr>';
+    });
+    html += '</tbody><tfoot><tr><th>Total</th>' +
+      RANKS.map((r) => '<td>' + cs.rank[r] + '</td>').join('') +
+      '<td>' + cs.total + '</td></tr></tfoot></table></div>';
+  }
+  html += '</section>';
+  $('sx-body').innerHTML = html;
+}
+
+function openStatsSheet() {
+  $('toast').hidden = true;
+  renderStatsSheet();
+  $('stats-sheet').hidden = false;
+}
+
 /* ---------------- wiring ---------------- */
 
 function bind() {
@@ -2727,6 +3285,23 @@ function bind() {
     updateMenuLabels();
   });
 
+  // bead plate style: one chip per style, each drawn in that style so the
+  // owner picks what they see instead of guessing from a name
+  $('m-bead-style').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-style]');
+    if (!btn) return;
+    setBeadStyle(btn.dataset.style);
+    flash('Beads: ' + beadStyleLabel());
+  });
+
+  // pro mode: card-by-card entry on the Hand Entry screen
+  $('m-pro').addEventListener('click', () => setProMode(!proMode()));
+
+  // statistics sheet for the game on the board (both input modes)
+  $('m-stats').addEventListener('click', () => { closeSheets(); openStatsSheet(); });
+  $('sx-close').addEventListener('click', () => { $('stats-sheet').hidden = true; });
+  $('stats-sheet').addEventListener('click', (ev) => { if (ev.target.id === 'stats-sheet') $('stats-sheet').hidden = true; });
+
   $('btn-invert').addEventListener('click', () => {
     setInvert(!state.settings.invert);
     flash(state.settings.invert ? 'Colours inverted' : 'Colours restored');
@@ -2742,8 +3317,20 @@ function bind() {
   $('d-close').addEventListener('click', closeDetails);
   $('details').addEventListener('click', (ev) => { if (ev.target.id === 'details') closeDetails(); });
 
-  // value buttons and the plain bottom strip both record a hand
+  // value buttons and the plain bottom strip both record a hand; in pro mode
+  // the same three handlers serve the suit picker, the card ranks and the
+  // per-side "take back last card" key
   $('pads').addEventListener('click', (ev) => {
+    const suit = ev.target.closest('.card-suit');
+    if (suit) {
+      if (SUIT_KEYS.indexOf(suit.dataset.s) >= 0) ui.suit[suit.dataset.o] = suit.dataset.s;
+      renderEntryState(computeStats(liveHands(viewShoe())));
+      return;
+    }
+    const rank = ev.target.closest('.card-rank');
+    if (rank) { addCard(rank.dataset.o, rank.dataset.r); return; }
+    const back = ev.target.closest('.card-back');
+    if (back) { removeCard(back.dataset.o); return; }
     const num = ev.target.closest('.num');
     if (num) { addHand(num.dataset.o, Number(num.dataset.v)); return; }
     const blank = ev.target.closest('.pad-blank');
@@ -2761,6 +3348,11 @@ function bind() {
   $('e-bead').addEventListener('click', (ev) => {
     const cell = ev.target.closest('[data-bead]');
     if (!cell) return;
+    // Every drawn cell is a slot the owner can fill, and the tapped index is
+    // honoured exactly (PR#12: a blank bead far out on the plate puts the hand
+    // THERE, not at the end of the shoe). The plate fills its panel, so a tap
+    // far to the right of a short shoe leaves the beads in between as holes —
+    // that is the documented trade, see baccarat-pr12.js.
     const i = Number(cell.dataset.bead);
     const shoe = viewShoe();
     if (shoe.hands[i]) entryBead.sel = -1;
@@ -2782,21 +3374,46 @@ function bind() {
     });
   });
 
-  ['menu', 'history'].forEach((id) => {
+  ['menu', 'history', 'stats-sheet'].forEach((id) => {
     $(id).addEventListener('click', (ev) => { if (ev.target.id === id) closeSheets(); });
   });
 
+  /* Keyboard.
+     Two rules keep the shortcuts out of places they do not belong. A text field
+     owns every key it can type: typing "VIP 7" into a table name used to eat
+     the space AND open the Hand Entry sheet underneath the details sheet (the
+     entry overlay sits at z-index 40, the sheet at 60, so the sheet looked
+     frozen and the entry screen was waiting behind it on Save). And a sheet that
+     covers the board owns Enter/Space, so a shortcut can never open a layer
+     underneath an open sheet. Escape is the one key that always works: it closes
+     the TOPMOST layer, bead editor first, then the enlarged card, then whatever
+     sheet is up. */
   window.addEventListener('keydown', (ev) => {
-    const key = ev.key.toLowerCase();
+    const key = ev.key ? ev.key.toLowerCase() : '';
+    const el = ev.target;
     const entryOpen = !$('entry').hidden;
+    const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ||
+      el.tagName === 'SELECT' || el.isContentEditable);
+    const sheetOpen = !$('scan').hidden || !$('menu').hidden ||
+      !$('history').hidden || !$('details').hidden || !$('stats-sheet').hidden;
+
+    if (key === 'escape') {
+      ev.preventDefault();
+      if (!$('z-edit').hidden) hideBeadEditor();
+      else if (zoom.open) closeZoom();
+      else if (!$('scan').hidden) closeScan();
+      else if (!$('details').hidden) closeDetails();
+      else if (entryOpen) closeEntry();
+      else closeSheets();
+      return;
+    }
+
+    // a field keeps every other key: no shortcut may eat a character
+    if (typing) return;
 
     // the enlarged card owns the keyboard while it is open
     if (zoom.open) {
-      if (key === 'escape') {
-        ev.preventDefault();
-        if (!$('z-edit').hidden) hideBeadEditor();
-        else closeZoom();
-      } else if (key === 'arrowleft') {
+      if (key === 'arrowleft') {
         ev.preventDefault();
         pageZoom(-1);
       } else if (key === 'arrowright') {
@@ -2809,34 +3426,37 @@ function bind() {
       return;
     }
 
-    if (key === 'escape') {
-      if (!$('scan').hidden) closeScan();
-      else if (!$('details').hidden) closeDetails();
-      else if (entryOpen) closeEntry();
-      else closeSheets();
-      return;
-    }
-
     // arrow keys page between the scoreboard and the chart when nothing else
     // owns the keyboard (the enlarged card already handled them above)
-    if (!entryOpen && $('scan').hidden && (key === 'arrowright' || key === 'arrowleft')) {
+    if (!entryOpen && !sheetOpen && (key === 'arrowright' || key === 'arrowleft')) {
       ev.preventDefault();
       setPage(key === 'arrowright' ? 1 : 0, true);
       return;
     }
 
     if (!entryOpen) {
-      if (key === 'enter' || key === ' ') { ev.preventDefault(); openEntry(); }
-      if ((ev.ctrlKey || ev.metaKey) && key === 'z') { ev.preventDefault(); undo(); }
+      // a focused button already does its own thing with Enter/Space, and a
+      // sheet over the board must keep the board's shortcuts out
+      const onControl = !!(el && el.closest && el.closest('button, .btn, a, [role="button"]'));
+      const free = !onControl && !sheetOpen;
+      if (free && (key === 'enter' || key === ' ')) {
+        ev.preventDefault();
+        openEntry();
+        return;
+      }
+      if (free && (ev.ctrlKey || ev.metaKey) && key === 'z') {
+        ev.preventDefault();
+        undo();
+      }
       return;
     }
 
     if (key === 'b' || key === '1') addHand('B');
     else if (key === 'p' || key === '2') addHand('P');
     else if (key === 't' || key === '3') addHand('T');
-    else if (key === '4') { ui.mods.bp = !ui.mods.bp; renderEntryState(computeStats(liveHands(viewShoe()))); }
-    else if (key === '5') { ui.mods.pp = !ui.mods.pp; renderEntryState(computeStats(liveHands(viewShoe()))); }
-    else if (key === '6') { ui.mods.nat = !ui.mods.nat; renderEntryState(computeStats(liveHands(viewShoe()))); }
+    else if (!proMode() && key === '4') { ui.mods.bp = !ui.mods.bp; renderEntryState(computeStats(liveHands(viewShoe()))); }
+    else if (!proMode() && key === '5') { ui.mods.pp = !ui.mods.pp; renderEntryState(computeStats(liveHands(viewShoe()))); }
+    else if (!proMode() && key === '6') { ui.mods.nat = !ui.mods.nat; renderEntryState(computeStats(liveHands(viewShoe()))); }
     else if ((ev.ctrlKey || ev.metaKey) && key === 'z') {
       ev.preventDefault();
       undo();

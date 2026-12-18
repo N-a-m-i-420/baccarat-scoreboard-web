@@ -235,9 +235,22 @@ body {
   font-size: 0;
 }
 
-#bead   { grid-auto-rows: var(--bead); grid-auto-columns: var(--bead); }
-#bead-scroll { overflow: hidden; }
-#bigroad{ grid-auto-rows: var(--cell); grid-auto-columns: var(--cell); }
+#bead   { grid-auto-rows: var(--bead); grid-auto-columns: var(--bead); font-size: var(--bead); }
+/* the plate pans to the newest column instead of shrinking the beads, so its
+   scrollbar is hidden (it would eat a row of the 6-row plate) */
+#bead-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+#bead-scroll::-webkit-scrollbar { display: none; }
+#bigroad{
+  grid-auto-rows: var(--cell);
+  grid-auto-columns: var(--cell);
+  /* cell-sized font so em-based marks (the natural badge) scale with the cell */
+  font-size: var(--cell);
+}
 #beb, #smallroad, #cockroad { grid-auto-rows: var(--mini); grid-auto-columns: var(--mini); }
 
 .gc {
@@ -252,11 +265,71 @@ body {
 /* ---------- markers ---------- */
 .mk { display: block; border-radius: 50%; }
 
-/* bead plate: filled */
-#bead .gc .mk { width: 74%; height: 74%; }
-#bead .mk.b { background: var(--b); }
-#bead .mk.p { background: var(--p); }
-#bead .mk.t { background: var(--t); }
+/* bead plate marks — the scoreboard plate, the plate in the entry sheet and the
+   enlarged bead card all draw `.bmark`, so one set of rules paints all three.
+   Width/height and the colour live here; the display style (settings menu) only
+   changes the paint further down, never the geometry, so a shoe keeps exactly
+   the same bead positions in every style. */
+.bmark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 74%;
+  height: 74%;
+  line-height: 1;
+}
+.bmark.b { background: var(--b); color: var(--b); --sym-en: 'B'; --sym-cjk: '\838A'; }
+.bmark.p { background: var(--p); color: var(--p); --sym-en: 'P'; --sym-cjk: '\9592'; }
+.bmark.t { background: var(--t); color: var(--t); --sym-en: 'T'; --sym-cjk: '\548C'; }
+
+/* ---------- bead plate display styles ----------
+   `beadStyle` in the settings menu swaps the class on every mark:
+     bs-solid  filled circle (the original look)
+     bs-ring   empty circle
+     bs-letter filled circle carrying the English letter
+     bs-cjk    empty circle carrying the traditional character
+   The stroke and the glyph are em-based off the plate cell (every plate sets
+   its grid font-size to the cell size), so they scale with the bead instead of
+   disappearing on a phone with a full shoe. These rules sit AFTER the fills
+   above on purpose: same specificity, last one wins. */
+.bmark::after { content: none; }
+.bmark.bs-ring {
+  background: transparent;
+  border: .1em solid currentColor;
+}
+.bmark.bs-letter::after {
+  content: var(--sym-en);
+  font: 800 .56em/1 var(--font);
+  color: #fdf6e6;
+}
+/* ---------- the three traditional characters ----------
+   The Chinese bead style prints 莊 / 閒 / 和 inside the ring. Relying on a system
+   CJK font is a coin flip (a device with no Traditional Chinese face draws tofu
+   boxes in the beads, and the app is offline so nothing can be fetched at run
+   time), so the three glyphs are embedded: a 1.3 KB Noto Sans TC subset covering
+   exactly U+838A, U+9592 and U+548C, base64'd so there is no extra file and no
+   precache entry to forget. latin-range text never touches it. */
+@font-face {
+  font-family: 'Bead TC';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(data:font/woff2;base64,d09GMgABAAAAAAVIABIAAAAACYQAAATqAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGYFeGx4cQAZgP1NUQVQqAEwRCAqFaIRWCwwAATYCJAMQBCAFhF4HIAwHFyQYDBuuB8jEh3Dbv9uOcIfZM/tXFeKItpAf2QU/fz9ft9ZojAIZyJQi785bRtB+mHdQUqSY/SV2tUCfEh4OEDlphAriXx4Chbxeg2btUEnTu8iMRF2RZEKiXm01oJJJbVWjklldYkUi5Kh4vjMZseiHqAaeCwXBh1krgRM8fwoFicJu5zMOpCNRWYBAGAJAA8MAcY8Cz7dCe6Z7FQBq0GjzDRptiaFAshXZLFaEvIAIRIB21qASlIrL7WalG4jUQI01KU8lJpITNeIC6dmUv8/tgwzgxnCdBKxpIkd6IJfUT3OMg2sSoTA09WE1H80cVL2ldr06LSFCnD6Ft7tHcSN0FBF7+RHFBkPR3P3xIL8XUK4QAqKhCHBlOn0JKYBrVEB8uH3nojktDZKFRw5RVNrbxUpw4CC2Gzd0zPQpqzYWI+7Hax39ehuLBIPbSkDcbnjzIIvwAoqVcQ89JA7BRoeeoAADozzP81RJqZfKk7osLzn9dm8/Sv2VStpe4Ss36rwkSeH01mrlOpsnVD085YJMoEIfJhd6eELVsf2ia5xctTlHwjbePKVr+1PXrrWbsyXsJkfrNH3/3esD2805cuNImM4bXr08oVJrgh6MCqaklWEQHu1C4sEB0oWBQdVFKHRkEDS8YgdPqHQMArAuqIUZe/YEbZRe05Fxg+bFL7smzNkStnxs8NiZxIhV7MjkgzZ1Ns5YsCBo+XEmjfbx5FSEEcFG57+t4lVMLmjKXomvJkZUn9Wv++Hqs3JTjnbtV31W98O51Wchc3Z6cXrquSlB/ZYuXlPq1zbE2dC5ZeAB24E1dVuG/U0bWL53DX386BYvHlVpn5ufJF3r07z70rExk4PrKeLKT62tHBHaW4wfOjJwfv/vunqaE5b0WqOeYtGEcGt4aYifwW+E4a/t77LBRUuKei52SA7ZfykjmfVK7DnrUqMm2TGNPBpFBZXphy2WPMJPbDRs3LTe8dWx7rPjp2PslvWG9SiZ7GrjSnI1cyW7mrkyKml3ZDFjtCZwVGDetsfhrRXtEn5u1evifo/pU5dmxfODN5W3e0jK9UU/O/082fF3p9+HnztpWsyCBU0UFbxP357wyM6YkyUP5SqUVuh5YueJCz163tt5r2ez0sOOkQ4AAMg7vYfIZ738oOjpXe27kudfdSXvbUr4nTz4cMrOW//Y3zfMqvACgfxNa7/SOB3legR7sl3/2P9dzPpaNa6GxcUFeArwrxCEYLQfrMm49eg451IhKGDAl+KgHkJkHqlXSAhCSLqEg5LES3hUwRsJRSxOSWQwoodEjijUEnuhHFQuQv6uOgAfdhd1hAQDdNCjJGgsgR1VkCWfVQwNimCAHSUCyrRU8FgzMmFDEXTIQks0QDO0gA0l8Ja2UMOKYrRDXWSgDmwwowAdIKGI6Pk2WCEiF5nIRjbKIQONkIuq0JOCZgg5FGJOYyZykINK0GqBGiZICJ1aSHBCYoHKw2wFlEcFZCNvDTZRAVGhiivmPZraqIc6aImqOzAka7EvJUODlBWFspHDWpOhXKUgojYKBMhf8abk04UyL5YJ9TBknsLFFmQhBekQUQbDnbSKaAMJxSdZcEBCgQwNzgtfUmoBNSzMz0pCW9hQiiJoACUJGP/OHO6h/Cr3vl3EPXwTHQ/iA/LNpXrUfDf9X2PpM0UEhsHbkYRI1AU=) format('woff2');
+  unicode-range: U+548C, U+838A, U+9592;
+}
+
+.bmark.bs-cjk {
+  background: transparent;
+  border: .1em solid currentColor;
+}
+.bmark.bs-cjk::after {
+  content: var(--sym-cjk);
+  font-family: "Bead TC", "PingFang TC", "Hiragino Sans TC", "Microsoft JhengHei", "Noto Sans TC", var(--font);
+  font-size: .5em;
+  font-weight: 700;
+  line-height: 1;
+  color: currentColor;
+}
 
 /* big road: hollow */
 #bigroad .gc .mk,
@@ -326,14 +399,30 @@ body {
 }
 .corner.bp { width: 22%; height: 22%; top: 9%; left: 9%; background: var(--b); }
 .corner.pp { width: 22%; height: 22%; bottom: 9%; right: 9%; background: var(--p); }
+/* natural: a bright gold badge carrying a dark N. The old mark was a 3x5 px CSS
+   triangle in a muted gold, so it was near invisible on a red/blue bead — and
+   at a small bead or in the enlarged card it read as a distorted sliver that
+   could sit off the bead entirely. Percentage box off the cell and em type off
+   the cell's font-size keep it a round, legible badge on every plate. */
 .corner.nat {
-  width: 0; height: 0; top: 6%; right: 8%;
-  border-left: 3px solid transparent;
-  border-right: 3px solid transparent;
-  border-bottom: 5px solid #8a6b1f;
-  border-radius: 0;
-  opacity: .9;
+  width: max(6px, 42%);
+  height: max(6px, 42%);
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #ffd23f;
+  box-shadow: 0 0 0 max(1px, .06em) #2b2117, 0 1px 2px rgba(0, 0, 0, .35);
+  color: #2b2117;
+  font-weight: 900;
+  font-size: max(5px, .32em);
+  font-family: var(--font);
+  line-height: 1;
+  opacity: 1;
 }
+.corner.nat::after { content: 'N'; }
 
 /* ---------- predictor board ---------- */
 /* No row labels any more: row order is Big Eye Boy, Small Road, Cockroach Pig,
@@ -780,6 +869,148 @@ body {
 }
 .pad-blank:active { background: rgba(0, 0, 0, .38); }
 
+/* ---------- pro mode: card entry pads ----------
+   Each side swaps the 1-9 value grid for the table's cards: a row of four suit
+   keys (pick the suit, then tap the rank), the 13 rank keys in a 5-wide block
+   (A..10, J, Q, K) and a line showing the cards already dealt for that side
+   with its running baccarat total. The win strip stays at the bottom for a hand
+   where only the winner is known. */
+.pad-cards {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: clamp(22px, 5.8vh, 36px);
+  padding: 0 6px 2px;
+  overflow: hidden;
+}
+.e-hint {
+  color: rgba(255, 255, 255, .62);
+  font-size: clamp(8px, 1.7vh, 12px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.e-card {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, .3);
+  color: #fff;
+  font-size: clamp(10px, 2vh, 17px);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.e-card.red { color: #ffd9d3; }
+.e-pts {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .24);
+  color: #fff;
+  font-size: clamp(9px, 1.8vh, 14px);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.card-back {
+  flex: 0 0 auto;
+  margin-left: auto;
+  width: clamp(22px, 5.4vh, 34px);
+  height: clamp(22px, 5.4vh, 34px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .32);
+  color: #fff;
+  font-family: var(--font);
+  font-size: clamp(13px, 2.6vh, 20px);
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+.card-back:active { background: rgba(0, 0, 0, .5); }
+
+.pad-suits {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 6px 3px;
+}
+.card-suit {
+  min-width: 0;
+  height: clamp(24px, 6.6vh, 48px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  font-family: var(--font);
+  font-size: clamp(13px, 3vh, 24px);
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .18);
+}
+.card-suit.red { color: #ffe0d8; }
+.card-suit[aria-pressed="true"] {
+  background: rgba(255, 255, 255, .34);
+  box-shadow: inset 0 0 0 2px var(--gold), inset 0 -2px 0 rgba(0, 0, 0, .18);
+}
+.card-suit:active { background: rgba(255, 255, 255, .44); }
+
+.pad-ranks {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 6px 5px;
+}
+.card-rank {
+  min-width: 0;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .17);
+  color: #fff;
+  font-family: var(--font);
+  font-size: clamp(10px, 2.1vh, 19px);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2);
+  transition: background .1s ease, transform .06s ease;
+}
+.card-rank:active { background: rgba(255, 255, 255, .44); transform: translateY(1px); }
+
+/* Pro mode entry sheet: pair / natural / tie toggles are gone — the flags come
+   from the cards — and the Tie button goes with them, giving the plate its room. */
+#entry.pro .mod { display: none; }
+#entry.pro .tie-btn { display: none; }
+#entry.pro .preview {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pad-b { background: linear-gradient(180deg, #e04a3c 0%, #b32419 100%); }
 .pad-p { background: linear-gradient(180deg, #2d78c9 0%, #14477f 100%); }
 .pad-t { background: linear-gradient(180deg, #2fa465 0%, #146c3c 100%); }
@@ -852,10 +1083,7 @@ body {
 }
 #e-bead .gc::after { pointer-events: none; }
 #e-bead .gc:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
-#e-bead .gc .mk { width: 74%; height: 74%; }
-#e-bead .mk.b { background: var(--b); }
-#e-bead .mk.p { background: var(--p); }
-#e-bead .mk.t { background: var(--t); }
+/* bead marks inherit size and fill from .bmark (styles.css, markers section) */
 #e-bead .gc.newest { background: rgba(232, 201, 122, .3); }
 /* A blank plate slot that is inside the shoe: a hole left by a delete or an
    undo. It has to be obvious the gap is tappable, not just an empty cell, or
@@ -1046,6 +1274,9 @@ body {
   bottom: calc(env(safe-area-inset-bottom) + var(--bar-h) + 12px);
   transform: translateX(-50%);
   z-index: 80;
+  /* the toast is a message, never a control: it floats over the bottom of a
+     sheet and used to swallow taps meant for the row underneath it */
+  pointer-events: none;
   padding: 6px 14px;
   border-radius: 999px;
   background: rgba(246, 232, 201, .95);
@@ -1282,6 +1513,114 @@ body {
 }
 .build-line b { color: #cfe0d3; font-variant-numeric: tabular-nums; }
 
+/* ---------- statistics sheet ---------- */
+.sx-sec { display: flex; flex-direction: column; gap: 4px; }
+.sx-sec h4 {
+  margin: 0;
+  font-size: clamp(9px, 1.7vh, 12px);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: #9db3a4;
+  font-weight: 700;
+}
+.sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 5px; }
+.sx-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .05);
+  border: 1px solid rgba(232, 201, 122, .16);
+  min-width: 0;
+}
+.sx-cell span { font-size: clamp(8px, 1.5vh, 11px); color: #9db3a4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sx-cell b { font-size: clamp(12px, 2.4vh, 19px); color: #f3e7c8; font-variant-numeric: tabular-nums; }
+.sx-cell em { font-style: normal; font-size: clamp(8px, 1.4vh, 10px); color: #8fa798; }
+.sx-note {
+  margin: 0;
+  font-size: clamp(9px, 1.6vh, 12px);
+  color: #9db3a4;
+  line-height: 1.4;
+}
+.sx-note b { color: var(--gold); }
+.sx-cards-wrap { overflow-x: auto; }
+.sx-cards {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 360px;
+  font-variant-numeric: tabular-nums;
+}
+.sx-cards th,
+.sx-cards td {
+  padding: 3px 5px;
+  text-align: center;
+  border: 1px solid rgba(232, 201, 122, .14);
+  font-size: clamp(8px, 1.6vh, 12px);
+}
+.sx-cards thead th { color: #9db3a4; font-weight: 700; }
+.sx-cards tbody th { color: #f3e7c8; font-weight: 800; }
+.sx-cards td { color: #f0e4c6; }
+.sx-cards td.zero { color: #5f7a68; }
+.sx-cards td.sx-tot,
+.sx-cards tfoot td,
+.sx-cards tfoot th { color: var(--gold); font-weight: 800; }
+.sx-red { color: #ff9c92; }
+
+/* ---------- bead plate style picker (settings menu) ----------
+   Four chips, each one a real plate cell painted in its own style, so the owner
+   picks the plate they want by looking at it. The swatch is deliberately a
+   cream cell (not a dark menu chip): that is the plate's own backdrop, and it
+   is what makes an empty circle read as empty instead of as a dark blob. */
+.bead-style-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .04);
+  border: 1px solid rgba(232, 201, 122, .16);
+}
+.bead-style-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; line-height: 1.1; }
+.bead-style-head b { font-size: clamp(10px, 1.9vh, 14px); color: #f3e7c8; }
+.bead-style-head span { font-size: clamp(9px, 1.6vh, 12px); font-weight: 700; color: var(--gold); }
+.bead-style-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.bead-style-opt {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 4px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(232, 201, 122, .2);
+  background: rgba(255, 255, 255, .05);
+  color: #b9cbbe;
+  font: inherit;
+  font-size: clamp(8px, 1.6vh, 11px);
+  font-weight: 700;
+  cursor: pointer;
+}
+.bead-style-opt:active { background: rgba(255, 255, 255, .14); }
+.bead-style-opt[aria-pressed="true"] {
+  border-color: var(--gold);
+  background: rgba(232, 201, 122, .18);
+  color: #fff3d2;
+}
+.bs-prev {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 18px;             /* the em basis for the bead's stroke + glyph */
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px rgba(109, 83, 51, .22);
+}
+.bs-lbl { line-height: 1; white-space: nowrap; }
+
 @media (max-width: 620px) and (orientation: portrait) {
   .scan-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
   .scan-side { max-height: 42vh; }
@@ -1394,10 +1733,9 @@ body {
   border-bottom: 1px solid rgba(203, 176, 137, .2);
 }
 
-#zoom .zgrid[data-kind="bead"] .mk { width: 78%; height: 78%; }
-#zoom .zgrid[data-kind="bead"] .mk.b { background: var(--b); }
-#zoom .zgrid[data-kind="bead"] .mk.p { background: var(--p); }
-#zoom .zgrid[data-kind="bead"] .mk.t { background: var(--t); }
+/* enlarged bead card: same marks, a slightly larger bead. Fill and the display
+   style come from .bmark so every plate always agrees with the setting. */
+#zoom .zgrid[data-kind="bead"] .bmark { width: 78%; height: 78%; }
 #zoom .zgrid[data-kind="bead"] .gc.has-hand { cursor: pointer; }
 #zoom .zgrid[data-kind="bead"] .gc.has-hand:active { background: rgba(232, 201, 122, .16); }
 
@@ -1436,11 +1774,8 @@ body {
 }
 
 #zoom .zgrid .slash { height: max(2px, .8vmin); }
-#zoom .zgrid .corner.nat {
-  border-left-width: max(3px, 1vmin);
-  border-right-width: max(3px, 1vmin);
-  border-bottom-width: max(5px, 1.6vmin);
-}
+/* the natural badge sizes itself from the cell (percentage + em), so the enlarged
+   card needs no override — the old border-width bump only distorted the triangle */
 
 /* ---- enlarged predictor ---- */
 .zpred {
